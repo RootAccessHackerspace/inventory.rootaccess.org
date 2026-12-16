@@ -6,17 +6,35 @@
     group: root
     mode: '0755'
 
-- name: Configure sshd
-  ansible.builtin.lineinfile:
-    path: /etc/ssh/sshd_config
-    regexp: '^#?\s*{{ item.key }}\s+'
-    line: "{{ item.key }} {{ item.value }}"
+# Ubuntu 24.04's sshd_config includes sshd_config.d/*.conf at the top, and the first
+# value sshd sees wins. A drop-in that sorts first beats both sshd_config and any
+# cloud-init drop-in (e.g. 50-cloud-init.conf turning PasswordAuthentication on).
+- name: Harden sshd with a first-sorting drop-in
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/00-hardening.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      PermitRootLogin no
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PubkeyAuthentication yes
     validate: '/usr/sbin/sshd -t -f %s'
-    backup: true
-  loop:
-    - { key: 'PermitRootLogin', value: 'no' }
-    - { key: 'PasswordAuthentication', value: 'no' }
-    - { key: 'PubkeyAuthentication', value: 'yes' }
+
+- name: Read the settings sshd will actually use
+  ansible.builtin.command:
+    cmd: /usr/sbin/sshd -T
+  register: sshd_effective
+  changed_when: false
+
+- name: Fail if the hardening did not take effect
+  ansible.builtin.assert:
+    that:
+      - "'permitrootlogin no' in sshd_effective.stdout_lines"
+      - "'passwordauthentication no' in sshd_effective.stdout_lines"
+      - "'kbdinteractiveauthentication no' in sshd_effective.stdout_lines"
+    fail_msg: "sshd -T does not show the hardened settings; check /etc/ssh/sshd_config.d/"
 
 - name: Reload sshd to apply settings
   ansible.builtin.service:

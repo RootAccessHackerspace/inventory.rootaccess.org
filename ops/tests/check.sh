@@ -8,6 +8,10 @@ ok() { printf 'ok  %s\n' "$1"; }
 # --- Task 1: bootstrap playbook
 ansible-playbook --syntax-check bootstrap.yaml
 if grep -q github bootstrap.yaml; then echo "FAIL bootstrap.yaml still imports github tasks"; exit 1; fi
+for setting in 'PermitRootLogin no' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PubkeyAuthentication yes'; do
+  grep -q "$setting" tasks/sshd.yaml || { echo "FAIL sshd.yaml does not set: $setting"; exit 1; }
+done
+grep -q 'sshd_config.d/00-hardening.conf' tasks/sshd.yaml || { echo "FAIL sshd settings not in a first-sorting drop-in"; exit 1; }
 ok "bootstrap playbook"
 
 # --- Task 2: templates render and validate
