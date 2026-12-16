@@ -89,10 +89,10 @@ ansible-vault edit vars/prod.yaml
 
 Commit the vault file after editing; the encrypted file is the source of truth. The database host and password are not in it: DO generates them, and `deploy` reads them with `doctl` each time.
 
-The SMTP settings are copied from rootaccess.org's vault. If the website's SMTP credentials change, re-copy them:
+The SMTP settings are copied from rootaccess.org's vault. If the website's SMTP credentials change, re-copy them (needs both vault passwords; nothing is printed or written unencrypted), then commit `vars/prod.yaml`:
 
 ```bash
-scripts/copy-smtp-from-rootaccess.sh > /tmp/smtp.yaml   # then paste into ansible-vault edit, and delete /tmp/smtp.yaml
+scripts/copy-smtp-from-rootaccess.sh   # optional argument: path to your rootaccess.org checkout
 ```
 
 ### Backups

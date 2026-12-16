@@ -54,3 +54,14 @@ ansible-vault view vars/prod.yaml | grep -q '^snipeit_app_key: "base64:' || { ec
 missing="$(comm -23 <(grep -oE '^[a-z_]+:' vars/prod.example.yaml | sort) <(ansible-vault view vars/prod.yaml | grep -oE '^[a-z_]+:' | sort))"
 [ -z "$missing" ] || { echo "FAIL vault is missing keys: $missing"; exit 1; }
 ok "vault"
+
+# --- copy-smtp script writes straight into the vault, never to stdout or a plaintext file
+if [ -f ~/.ansible/rootaccess.vault ] && [ -d "$HOME/dev/rootaccess.org/ops" ]; then
+  before="$(ansible-vault view vars/prod.yaml | grep -vc '^smtp_')"
+  out="$(scripts/copy-smtp-from-rootaccess.sh 2>&1)" || { echo "FAIL copy-smtp script: $out"; exit 1; }
+  [ -z "$out" ] || { echo "FAIL copy-smtp script printed output"; exit 1; }
+  [ "$(head -1 vars/prod.yaml)" = '$ANSIBLE_VAULT;1.1;AES256' ] || { echo "FAIL vault left unencrypted"; exit 1; }
+  [ "$(ansible-vault view vars/prod.yaml | grep -c '^smtp_')" = 4 ] || { echo "FAIL vault should hold exactly 4 smtp_ keys"; exit 1; }
+  [ "$(ansible-vault view vars/prod.yaml | grep -vc '^smtp_')" = "$before" ] || { echo "FAIL copy-smtp changed non-smtp lines"; exit 1; }
+  ok "copy-smtp script"
+fi
