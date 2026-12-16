@@ -47,3 +47,10 @@ echo "$out" | grep -q 'does not resolve to 203.0.113.10' || { echo "FAIL DNS mes
 invoke --dry deploy --no-pull 2>&1 | grep -q 'pull=false' || { echo "FAIL deploy --no-pull"; exit 1; }
 invoke --dry kick --caddy 2>&1 | grep -q 'restart caddy' || { echo "FAIL kick --caddy"; exit 1; }
 ok "invoke tasks"
+
+# --- Task 6: encrypted vault
+[ "$(head -1 vars/prod.yaml 2>/dev/null)" = '$ANSIBLE_VAULT;1.1;AES256' ] || { echo "FAIL vars/prod.yaml missing or not encrypted"; exit 1; }
+ansible-vault view vars/prod.yaml | grep -q '^snipeit_app_key: "base64:' || { echo "FAIL vault has no snipeit_app_key"; exit 1; }
+missing="$(comm -23 <(grep -oE '^[a-z_]+:' vars/prod.example.yaml | sort) <(ansible-vault view vars/prod.yaml | grep -oE '^[a-z_]+:' | sort))"
+[ -z "$missing" ] || { echo "FAIL vault is missing keys: $missing"; exit 1; }
+ok "vault"
