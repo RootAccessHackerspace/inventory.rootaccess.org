@@ -32,3 +32,18 @@ ansible-playbook --syntax-check db.yaml deploy.yaml >/dev/null
 grep -q 'that:' deploy.yaml || { echo "FAIL deploy.yaml must assert doctl returned DB host/password/CA"; exit 1; }
 grep -q 'sql_require_primary_key' db.yaml || { echo "FAIL db.yaml must turn off sql_require_primary_key"; exit 1; }
 ok "db and deploy playbooks"
+
+# --- Task 5: invoke entry points (--dry prints commands without running them)
+out="$(invoke --dry setup --host=203.0.113.10 --skip-dns-check 2>&1)" || { echo "FAIL setup --dry: $out"; exit 1; }
+order="$(echo "$out" | grep -oE '(db|bootstrap|deploy)\.yaml' | tr '\n' ' ')"
+[ "$order" = "db.yaml bootstrap.yaml deploy.yaml " ] || { echo "FAIL setup order: $order"; exit 1; }
+echo "$out" | grep -q 'ansible_user=root' || { echo "FAIL setup must bootstrap as root"; exit 1; }
+echo "$out" | grep -q 'ansible_host=203.0.113.10' || { echo "FAIL setup must target --host"; exit 1; }
+echo "$out" | grep -q 'droplet_ip=203.0.113.10' || { echo "FAIL setup must pass droplet_ip to db.yaml"; exit 1; }
+invoke --dry setup --host=203.0.113.10 --skip-dns-check --bootstrap-user=deploy 2>&1 | grep -q 'ansible_user=deploy' \
+  || { echo "FAIL --bootstrap-user not passed"; exit 1; }
+if out="$(invoke --dry setup --host=203.0.113.10 2>&1)"; then echo "FAIL setup must refuse when DNS doesn't match"; exit 1; fi
+echo "$out" | grep -q 'does not resolve to 203.0.113.10' || { echo "FAIL DNS message: $out"; exit 1; }
+invoke --dry deploy --no-pull 2>&1 | grep -q 'pull=false' || { echo "FAIL deploy --no-pull"; exit 1; }
+invoke --dry kick --caddy 2>&1 | grep -q 'restart caddy' || { echo "FAIL kick --caddy"; exit 1; }
+ok "invoke tasks"
