@@ -47,6 +47,7 @@ out="$(ansible-playbook -vvv tests/quote_guard.yaml -e '{"bad_password": "SECRET
 echo "$out" | grep -q "smtp_password" || { echo "FAIL quote guard must name the bad key"; exit 1; }
 ! echo "$out" | grep -q "SECRETit" || { echo "FAIL quote guard prints the bad value"; exit 1; }
 grep -q "view_credentials" deploy.yaml || { echo "FAIL deploy.yaml must reject a masked (********) DB password and name the missing scope"; exit 1; }
+grep -qE "databases user get .* --show" deploy.yaml || { echo "FAIL deploy.yaml must pass --show (doctl 2.18+ masks passwords otherwise)"; exit 1; }
 ok "db and deploy playbooks"
 
 # --- Task 5: invoke entry points (--dry prints commands without running them)
