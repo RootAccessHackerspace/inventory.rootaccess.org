@@ -45,6 +45,14 @@
           - "'BEGIN CERTIFICATE' in db_ca"
         fail_msg: "doctl returned no DB host/password/CA. Is doctl logged in, and is do_db_cluster_id right?"
 
+    # A token without the database:view_credentials scope gets "********" instead of the password.
+    - name: Stop if DO masked the DB password
+      ansible.builtin.assert:
+        that: db_password is not match('^[*]+$')
+        fail_msg: >-
+          DigitalOcean returned a masked DB password (********). The doctl token needs the
+          database:view_credentials scope: make a new token with it, then run doctl auth init.
+
     - name: Check every secret can be single-quoted in .env.snipeit
       ansible.builtin.include_tasks: tasks/quote_guard.yaml
 
