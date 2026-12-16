@@ -45,18 +45,8 @@
           - "'BEGIN CERTIFICATE' in db_ca"
         fail_msg: "doctl returned no DB host/password/CA. Is doctl logged in, and is do_db_cluster_id right?"
 
-    # .env.snipeit single-quotes these (Compose expands $ otherwise), so a ' or newline would break it.
-    - name: Stop if a value can't be single-quoted in .env.snipeit
-      ansible.builtin.assert:
-        that: "\"'\" not in item.value and '\\n' not in item.value"
-        fail_msg: "{{ item.key }} contains a single quote or a newline; change it in the vault."
-        quiet: true
-      loop: "{{ {'snipeit_app_key': snipeit_app_key, 'db_password': db_password,
-                 'spaces_access_key_id': spaces_access_key_id, 'spaces_secret_access_key': spaces_secret_access_key,
-                 'smtp_host': smtp_host, 'smtp_user': smtp_user, 'smtp_password': smtp_password,
-                 'mail_from_name': mail_from_name} | dict2items }}"
-      loop_control:
-        label: "{{ item.key }}"
+    - name: Check every secret can be single-quoted in .env.snipeit
+      ansible.builtin.include_tasks: tasks/quote_guard.yaml
 
     - name: Ensure project directory exists
       become: true

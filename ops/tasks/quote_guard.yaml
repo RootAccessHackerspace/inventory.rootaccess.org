@@ -1,0 +1,17 @@
+# .env.snipeit single-quotes secrets (Compose expands $ otherwise), so a ' or newline
+# would break it. Find offenders with no_log on, then fail naming keys only, never values.
+- name: Find values that can't be single-quoted in .env.snipeit
+  no_log: true
+  ansible.builtin.set_fact:
+    unquotable_keys: >-
+      {{ {'snipeit_app_key': snipeit_app_key, 'db_password': db_password,
+          'spaces_access_key_id': spaces_access_key_id, 'spaces_secret_access_key': spaces_secret_access_key,
+          'smtp_host': smtp_host, 'smtp_user': smtp_user, 'smtp_password': smtp_password,
+          'mail_from_name': mail_from_name}
+         | dict2items | selectattr('value', 'search', "['\n]") | map(attribute='key') | list }}
+
+- name: Stop if any value can't be single-quoted
+  ansible.builtin.assert:
+    that: unquotable_keys | length == 0
+    fail_msg: "These contain a single quote or a newline; change them in the vault: {{ unquotable_keys | join(', ') }}"
+    quiet: true

@@ -1,0 +1,17 @@
+# Runs deploy.yaml's quote-guard tasks with fake values. tests/check.sh runs it with -vvv
+# and checks the secret never shows in the output, and that a bad value is named by key only.
+- name: Quote guard
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    snipeit_app_key: base64:SECRETKEYVALUE
+    db_password: SECRETDBVALUE
+    spaces_access_key_id: a
+    spaces_secret_access_key: SECRETSPACESVALUE
+    smtp_host: h
+    smtp_user: u
+    smtp_password: "{{ bad_password | default('SECRET$SMTP$VALUE') }}"
+    mail_from_name: Root Access Inventory
+  tasks:
+    - ansible.builtin.include_tasks: ../tasks/quote_guard.yaml

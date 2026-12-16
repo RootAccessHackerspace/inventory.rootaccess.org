@@ -40,6 +40,11 @@ ansible-playbook tests/droplet_lookup.yaml >/dev/null || { echo "FAIL droplet lo
 grep -q 'migrate:status' deploy.yaml || { echo "FAIL deploy.yaml must check Snipe-IT's migrations ran"; exit 1; }
 if awk '/Stop if doctl returned nothing usable/{f=1} f&&/no_log: true/{print; exit} f&&/fail_msg/{exit}' deploy.yaml | grep -q no_log; then
   echo "FAIL the doctl assert must not use no_log (it hides fail_msg)"; exit 1; fi
+out="$(ansible-playbook -vvv tests/quote_guard.yaml 2>&1)" || { echo "FAIL quote guard rejected good values"; exit 1; }
+! echo "$out" | grep -qE 'SECRET(KEY|DB|SPACES)VALUE|SECRET\$SMTP' || { echo "FAIL quote guard prints secret values with -vvv"; exit 1; }
+out="$(ansible-playbook -vvv tests/quote_guard.yaml -e '{"bad_password": "SECRETit'"'"'s"}' 2>&1)" && { echo "FAIL quote guard accepted a single quote"; exit 1; }
+echo "$out" | grep -q "smtp_password" || { echo "FAIL quote guard must name the bad key"; exit 1; }
+! echo "$out" | grep -q "SECRETit" || { echo "FAIL quote guard prints the bad value"; exit 1; }
 ok "db and deploy playbooks"
 
 # --- Task 5: invoke entry points (--dry prints commands without running them)
