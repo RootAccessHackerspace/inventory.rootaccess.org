@@ -26,7 +26,7 @@ ansible-galaxy collection install -r requirements.yml
   ```
 - **Root SSH key:** `~/.ssh/id_ed25519_rootaccess_deploy`, the team key DO adds to new droplets (the same one rootaccess.org uses). Bootstrap logs in as root with it once; `--root-key=<path>` overrides it.
 - **Deploy SSH key:** `~/.ssh/id_ed25519_rootaccess_inventory`. Its public half is `ops/files/deploy.key.pub`. Get the private half from a team member.
-- **doctl:** setup and every deploy read the database host, password and CA certificate from DigitalOcean with `doctl`. Install it (`sudo pacman -S doctl`, `brew install doctl`, …), then run `doctl auth init` with a token for the Root Access team.
+- **doctl:** setup and every deploy read the database host, password and CA certificate from DigitalOcean with `doctl`. Install it (`sudo pacman -S doctl`, `brew install doctl`, …), then run `doctl auth init` with a token for the Root Access team. Custom scopes: **account** read; **database** create, read, update and **view_credentials** (without it DO returns `********` for passwords and deploy stops); **droplet** read.
 
 ### Before setup (by hand, once)
 
