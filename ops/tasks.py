@@ -5,6 +5,9 @@ import invoke
 
 DOMAIN = 'inventory.rootaccess.org'
 PROJECT_ROOT = '/srv/inventory'
+# The key DO puts on new droplets for root (the team's key, shared with rootaccess.org).
+# The deploy user gets its own key (inventory.yaml) during bootstrap.
+ROOT_KEY = '~/.ssh/id_ed25519_rootaccess_deploy'
 
 
 def _resolve(name):
@@ -29,8 +32,9 @@ def _ip_for(host):
     'host': 'The droplet IP (or hostname)',
     'bootstrap_user': 'User bootstrap logs in as: root on a fresh droplet, deploy once root login is off',
     'skip_dns_check': f'Run even if {DOMAIN} does not point at --host yet (Caddy will fail to get a certificate)',
+    'root_key': f'SSH key root accepts on a fresh droplet (default {ROOT_KEY})',
 })
-def setup(ctx, host, bootstrap_user='root', skip_dns_check=False):
+def setup(ctx, host, bootstrap_user='root', skip_dns_check=False, root_key=ROOT_KEY):
     """From a fresh droplet to Snipe-IT running: db-config, then bootstrap, then deploy."""
     ip = _ip_for(host)
     if not skip_dns_check:
@@ -40,7 +44,7 @@ def setup(ctx, host, bootstrap_user='root', skip_dns_check=False):
                 f'{DOMAIN} does not resolve to {ip} (it resolves to {actual or "nothing"}). '
                 f'Point its A record at the droplet first, or pass --skip-dns-check.', 1)
     db_config(ctx, host=ip)
-    bootstrap(ctx, host=ip, user=bootstrap_user)
+    bootstrap(ctx, host=ip, user=bootstrap_user, root_key=root_key)
     deploy(ctx, host=ip)
 
 
@@ -51,11 +55,13 @@ def db_config(ctx, host=None):
     ctx.run(f'ansible-playbook db.yaml -e droplet_ip={ip}', pty=True)
 
 
-@invoke.task
-def bootstrap(ctx, host=None, user='root', limit=None):
+@invoke.task(help={'root_key': f'SSH key for root (default {ROOT_KEY}); ignored with --user=deploy'})
+def bootstrap(ctx, host=None, user='root', limit=None, root_key=ROOT_KEY):
     """Bootstrap a fresh server. Use --user=deploy if root login is already disabled."""
     limit_flag = f'-l {limit}' if limit else ''
     extra_vars = f'ansible_user={user}'
+    if user == 'root':
+        extra_vars += f' ansible_ssh_private_key_file={root_key}'
     if host:
         extra_vars += f' ansible_host={host}'
     ctx.run(f'ansible-playbook -i inventory.yaml {limit_flag} -e "{extra_vars}" bootstrap.yaml', pty=True)

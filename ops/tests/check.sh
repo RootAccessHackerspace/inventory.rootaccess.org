@@ -49,6 +49,7 @@ ok "db and deploy playbooks"
 
 # --- Task 5: invoke entry points (--dry prints commands without running them)
 out="$(invoke --dry setup --host=203.0.113.10 --skip-dns-check 2>&1)" || { echo "FAIL setup --dry: $out"; exit 1; }
+out_setup="$out"
 order="$(echo "$out" | grep -oE '(db|bootstrap|deploy)\.yaml' | tr '\n' ' ')"
 [ "$order" = "db.yaml bootstrap.yaml deploy.yaml " ] || { echo "FAIL setup order: $order"; exit 1; }
 echo "$out" | grep -q 'ansible_user=root' || { echo "FAIL setup must bootstrap as root"; exit 1; }
@@ -58,6 +59,12 @@ invoke --dry setup --host=203.0.113.10 --skip-dns-check --bootstrap-user=deploy 
   || { echo "FAIL --bootstrap-user not passed"; exit 1; }
 if out="$(invoke --dry setup --host=203.0.113.10 2>&1)"; then echo "FAIL setup must refuse when DNS doesn't match"; exit 1; fi
 echo "$out" | grep -q 'does not resolve to 203.0.113.10' || { echo "FAIL DNS message: $out"; exit 1; }
+echo "$out_setup" | grep -q 'ansible_ssh_private_key_file=~/.ssh/id_ed25519_rootaccess_deploy' \
+  || { echo "FAIL bootstrap as root must use the DO-registered key"; exit 1; }
+invoke --dry setup --host=203.0.113.10 --skip-dns-check --root-key=~/.ssh/other 2>&1 | grep -q 'ansible_ssh_private_key_file=~/.ssh/other' \
+  || { echo "FAIL --root-key not passed"; exit 1; }
+invoke --dry setup --host=203.0.113.10 --skip-dns-check --bootstrap-user=deploy 2>&1 | grep 'bootstrap.yaml' | grep -q 'private_key_file' \
+  && { echo "FAIL bootstrap as deploy must keep the inventory key"; exit 1; }
 invoke --dry deploy --no-pull 2>&1 | grep -q 'pull=false' || { echo "FAIL deploy --no-pull"; exit 1; }
 invoke --dry kick --caddy 2>&1 | grep -q 'restart caddy' || { echo "FAIL kick --caddy"; exit 1; }
 ok "invoke tasks"

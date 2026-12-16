@@ -24,13 +24,14 @@ ansible-galaxy collection install -r requirements.yml
   ```bash
   echo 'the-password' > ~/.ansible/inventory.vault && chmod 600 ~/.ansible/inventory.vault
   ```
+- **Root SSH key:** `~/.ssh/id_ed25519_rootaccess_deploy`, the team key DO adds to new droplets (the same one rootaccess.org uses). Bootstrap logs in as root with it once; `--root-key=<path>` overrides it.
 - **Deploy SSH key:** `~/.ssh/id_ed25519_rootaccess_inventory`. Its public half is `ops/files/deploy.key.pub`. Get the private half from a team member.
 - **doctl:** setup and every deploy read the database host, password and CA certificate from DigitalOcean with `doctl`. Install it (`sudo pacman -S doctl`, `brew install doctl`, …), then run `doctl auth init` with a token for the Root Access team.
 
 ### Before setup (by hand, once)
 
 1. **MySQL cluster:** in the DO panel, create a MySQL 8 cluster. It's only for Snipe-IT. Put its ID (`doctl databases list`) in the vault as `do_db_cluster_id`.
-2. **Droplet:** Ubuntu 26.04, `s5-1vcpu-1gb-30gb`, in the **same region and VPC as the cluster**, with your SSH key added, public IPv4 on, IPv6 off, monitoring on, backups off.
+2. **Droplet:** Ubuntu 26.04, `s5-1vcpu-1gb-30gb`, in the **same region and VPC as the cluster**, with the team's SSH key added (the rootaccess.org deploy key), public IPv4 on, IPv6 off, monitoring on, backups off.
 3. **Spaces:** create a **private** bucket for Snipe-IT (not the website's) and a Spaces access key. It never needs to be public: Snipe-IT serves photos and logos itself, at `/storage-proxy`. Put the bucket name, its region (e.g. `sfo3`) and the key in the vault as `spaces_*`.
 4. **DNS:** add an A record pointing `inventory.rootaccess.org` at the droplet.
 5. **Vault:** `ansible-vault edit vars/prod.yaml` and replace every `CHANGE_ME`.
