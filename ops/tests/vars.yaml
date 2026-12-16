@@ -1,0 +1,21 @@
+# Fake values for tests/render.yaml. Same keys as vars/prod.example.yaml, plus the facts deploy.yaml gets from doctl.
+snipeit_domain: inventory.rootaccess.org
+snipeit_image: snipe/snipe-it:v8.8.6
+snipeit_app_key: "base64:test-value"
+
+do_db_cluster_id: test-value
+
+spaces_bucket: test-value
+spaces_region: test-value
+spaces_access_key_id: test-value
+spaces_secret_access_key: test-value
+
+smtp_host: test-value
+smtp_port: 587
+smtp_user: test-value
+smtp_password: test-value
+
+mail_from_addr: inventory@rootaccess.org
+mail_from_name: Root Access Inventory
+db_host: private-db.example.com
+db_password: test-password

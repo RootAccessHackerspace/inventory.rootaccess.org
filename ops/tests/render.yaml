@@ -1,0 +1,21 @@
+# Renders the templates with fake values into ops/.rendered/, for tests/check.sh.
+- name: Render templates with test values
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - vars.yaml
+  vars:
+    out: "{{ playbook_dir }}/../.rendered"
+    src: "{{ playbook_dir }}/../files"
+  tasks:
+    - ansible.builtin.file:
+        path: "{{ out }}"
+        state: directory
+    - ansible.builtin.template:
+        src: "{{ src }}/{{ item.src }}"
+        dest: "{{ out }}/{{ item.dest }}"
+      loop:
+        - { src: docker-compose.yml.j2, dest: docker-compose.yml }
+        - { src: Caddyfile.j2, dest: Caddyfile }
+        - { src: env.snipeit.j2, dest: .env.snipeit }

@@ -1,0 +1,30 @@
+# Rendered by deploy.yaml into /srv/inventory/docker-compose.yml. Edit the template, not the server copy.
+services:
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - snipeit
+    restart: unless-stopped
+
+  snipeit:
+    image: {{ snipeit_image }}
+    env_file:
+      - .env.snipeit
+    expose:
+      - '80'
+    volumes:
+      - snipeit_data:/var/lib/snipeit
+      - ./db-ca.crt:/etc/snipeit/db-ca.crt:ro
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:
+  snipeit_data:
