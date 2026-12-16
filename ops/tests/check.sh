@@ -57,11 +57,13 @@ ok "vault"
 
 # --- copy-smtp script writes straight into the vault, never to stdout or a plaintext file
 if [ -f ~/.ansible/rootaccess.vault ] && [ -d "$HOME/dev/rootaccess.org/ops" ]; then
-  before="$(ansible-vault view vars/prod.yaml | grep -vc '^smtp_')"
-  out="$(scripts/copy-smtp-from-rootaccess.sh 2>&1)" || { echo "FAIL copy-smtp script: $out"; exit 1; }
+  mkdir -p .rendered && cp vars/prod.yaml .rendered/vault-copy.yaml
+  before="$(ansible-vault view .rendered/vault-copy.yaml | grep -vc '^smtp_')"
+  out="$(scripts/copy-smtp-from-rootaccess.sh "$HOME/dev/rootaccess.org" .rendered/vault-copy.yaml 2>&1)" || { echo "FAIL copy-smtp script: $out"; exit 1; }
   [ -z "$out" ] || { echo "FAIL copy-smtp script printed output"; exit 1; }
-  [ "$(head -1 vars/prod.yaml)" = '$ANSIBLE_VAULT;1.1;AES256' ] || { echo "FAIL vault left unencrypted"; exit 1; }
-  [ "$(ansible-vault view vars/prod.yaml | grep -c '^smtp_')" = 4 ] || { echo "FAIL vault should hold exactly 4 smtp_ keys"; exit 1; }
-  [ "$(ansible-vault view vars/prod.yaml | grep -vc '^smtp_')" = "$before" ] || { echo "FAIL copy-smtp changed non-smtp lines"; exit 1; }
+  [ "$(head -1 .rendered/vault-copy.yaml)" = '$ANSIBLE_VAULT;1.1;AES256' ] || { echo "FAIL vault left unencrypted"; exit 1; }
+  [ "$(ansible-vault view .rendered/vault-copy.yaml | grep -c '^smtp_')" = 4 ] || { echo "FAIL vault should hold exactly 4 smtp_ keys"; exit 1; }
+  [ "$(ansible-vault view .rendered/vault-copy.yaml | grep -vc '^smtp_')" = "$before" ] || { echo "FAIL copy-smtp changed non-smtp lines"; exit 1; }
+  rm -f .rendered/vault-copy.yaml
   ok "copy-smtp script"
 fi
