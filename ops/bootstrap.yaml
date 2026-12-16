@@ -1,0 +1,11 @@
+- name: Bootstrap inventory host
+  hosts: all
+  remote_user: root
+  become: true
+  tasks:
+    - import_tasks: tasks/common.yaml
+    - import_tasks: tasks/swap.yaml
+    - import_tasks: tasks/user.yaml
+    - import_tasks: tasks/ufw.yaml
+    - import_tasks: tasks/docker.yaml
+    - import_tasks: tasks/sshd.yaml

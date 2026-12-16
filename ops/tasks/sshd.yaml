@@ -1,0 +1,26 @@
+- name: Ensure /run/sshd exists
+  ansible.builtin.file:
+    path: /run/sshd
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Configure sshd
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: '^#?\s*{{ item.key }}\s+'
+    line: "{{ item.key }} {{ item.value }}"
+    validate: '/usr/sbin/sshd -t -f %s'
+    backup: true
+  loop:
+    - { key: 'PermitRootLogin', value: 'no' }
+    - { key: 'PasswordAuthentication', value: 'no' }
+    - { key: 'PubkeyAuthentication', value: 'yes' }
+
+- name: Reload sshd to apply settings
+  ansible.builtin.service:
+    name: ssh
+    state: reloaded
+  async: 1
+  poll: 0

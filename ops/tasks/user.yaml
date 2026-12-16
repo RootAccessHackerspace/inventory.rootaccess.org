@@ -1,0 +1,24 @@
+- name: Create deploy user
+  ansible.builtin.user:
+    name: deploy
+    shell: /bin/bash
+    groups: sudo
+    append: true
+    create_home: true
+
+- name: Allow deploy user passwordless sudo
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/deploy
+    content: "deploy ALL=(ALL) NOPASSWD:ALL\n"
+    owner: root
+    group: root
+    mode: '0440'
+
+- name: Install authorized SSH key for deploy user
+  ansible.builtin.authorized_key:
+    user: deploy
+    key: "{{ lookup('file', 'files/deploy.key.pub') }}"
+    path: /home/deploy/.ssh/authorized_keys
+    manage_dir: true
+    state: present
+  when: not ansible_check_mode

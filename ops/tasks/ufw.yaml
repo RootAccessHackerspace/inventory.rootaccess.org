@@ -1,0 +1,22 @@
+- name: Reset UFW to defaults
+  community.general.ufw:
+    state: reset
+
+- name: Allow TCP ports
+  community.general.ufw:
+    rule: allow
+    port: "{{ item }}"
+    proto: tcp
+  loop:
+    - 22
+    - 80
+    - 443
+
+- name: Set UFW log level to 'low'
+  community.general.ufw:
+    logging: 'low'
+
+- name: Enable UFW
+  community.general.ufw:
+    state: enabled
+    policy: deny
