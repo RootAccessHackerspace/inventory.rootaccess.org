@@ -1,0 +1,80 @@
+# Configures the DO managed MySQL cluster for Snipe-IT. Runs on this machine with doctl;
+# safe to re-run (every change is guarded by a read first).
+# Needs: doctl authenticated, do_db_cluster_id in the vault, -e droplet_ip=<droplet public IP>.
+- name: Configure the managed MySQL cluster
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars_files:
+    - vars/prod.yaml
+  vars:
+    cluster: "{{ do_db_cluster_id }}"
+    db_name: snipeit
+    db_user: snipeit
+  tasks:
+    - name: Require droplet_ip
+      ansible.builtin.assert:
+        that: droplet_ip is defined and droplet_ip | length > 0
+        fail_msg: "Pass -e droplet_ip=<droplet public IP> (invoke db-config does this)."
+
+    # Snipe-IT's migrations create tables without primary keys (SQLSTATE 3750 otherwise;
+    # see tests/smoke). DO only lets this change through its API.
+    - name: Read cluster config
+      ansible.builtin.command: doctl databases configuration get {{ cluster }} --engine mysql -o json
+      register: db_conf
+      changed_when: false
+
+    - name: Turn off sql_require_primary_key
+      ansible.builtin.command: >-
+        doctl databases configuration update {{ cluster }} --engine mysql
+        --config-json '{"sql_require_primary_key": false}'
+      when: (db_conf.stdout | from_json).sql_require_primary_key | default(true) | bool
+
+    - name: List databases
+      ansible.builtin.command: doctl databases db list {{ cluster }} -o json
+      register: db_list
+      changed_when: false
+
+    - name: Create the snipeit database
+      ansible.builtin.command: doctl databases db create {{ cluster }} {{ db_name }}
+      when: db_name not in (db_list.stdout | from_json | map(attribute='name') | list)
+
+    - name: List users
+      ansible.builtin.command: doctl databases user list {{ cluster }} -o json
+      register: user_list
+      changed_when: false
+      no_log: true
+
+    - name: Create the snipeit user
+      ansible.builtin.command: doctl databases user create {{ cluster }} {{ db_user }}
+      when: db_user not in (user_list.stdout | from_json | map(attribute='name') | list)
+      no_log: true
+
+    - name: List droplets
+      ansible.builtin.command: doctl compute droplet list -o json
+      register: droplets
+      changed_when: false
+
+    - name: Find the droplet with this IP
+      ansible.builtin.set_fact:
+        droplet_id: >-
+          {%- for d in droplets.stdout | from_json -%}
+          {%- for n in d.networks.v4 | default([]) if n.ip_address == droplet_ip -%}{{ d.id }}{%- endfor -%}
+          {%- endfor -%}
+
+    - name: Fail if no droplet has this IP
+      ansible.builtin.assert:
+        that: droplet_id | length > 0
+        fail_msg: "No droplet in this DO account has IP {{ droplet_ip }}."
+
+    - name: List the cluster's trusted sources
+      ansible.builtin.command: doctl databases firewalls list {{ cluster }} -o json
+      register: fw
+      changed_when: false
+
+    - name: Allow the droplet to connect
+      ansible.builtin.command: doctl databases firewalls append {{ cluster }} --rule droplet:{{ droplet_id }}
+      when: >-
+        (fw.stdout | from_json | default([], true)
+         | selectattr('type', 'equalto', 'droplet')
+         | selectattr('value', 'equalto', droplet_id) | list | length) == 0

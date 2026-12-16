@@ -1,0 +1,108 @@
+# Renders config and runs the stack in /srv/inventory. DB host, password and CA come
+# from doctl on this machine every run; they are never stored in the vault.
+- name: Deploy Snipe-IT
+  hosts: all
+  remote_user: deploy
+  vars_files:
+    - vars/prod.yaml
+  vars:
+    project_root: /srv/inventory
+    cluster: "{{ do_db_cluster_id }}"
+    pull: true
+
+  tasks:
+    - name: Look up DB connection details with doctl
+      delegate_to: localhost
+      run_once: true
+      changed_when: false
+      no_log: true
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - doctl databases connection {{ cluster }} --private -o json
+        - doctl databases user get {{ cluster }} snipeit -o json
+        - doctl databases get-ca {{ cluster }} -o json
+      register: doctl_out
+      failed_when: false
+
+    - name: Pull out host, password and CA
+      no_log: true
+      vars:
+        conn: "{{ doctl_out.results[0].stdout | default('{}', true) | from_json }}"
+        user_raw: "{{ doctl_out.results[1].stdout | default('{}', true) | from_json }}"
+        user: "{{ user_raw[0] if (user_raw is sequence and user_raw is not string and user_raw is not mapping) else user_raw }}"
+        ca_raw: "{{ (doctl_out.results[2].stdout | default('{}', true) | from_json).certificate | default('') }}"
+      ansible.builtin.set_fact:
+        db_host: "{{ conn.host | default('') }}"
+        db_password: "{{ user.password | default('') }}"
+        db_ca: "{{ ca_raw if ca_raw.startswith('-----BEGIN') else (ca_raw | b64decode if ca_raw else '') }}"
+
+    - name: Stop if doctl returned nothing usable
+      no_log: true
+      ansible.builtin.assert:
+        that:
+          - db_host | length > 0
+          - db_password | length > 0
+          - "'BEGIN CERTIFICATE' in db_ca"
+        fail_msg: "doctl returned no DB host/password/CA. Is doctl logged in, and is do_db_cluster_id right?"
+
+    - name: Ensure project directory exists
+      become: true
+      ansible.builtin.file:
+        path: "{{ project_root }}"
+        state: directory
+        owner: deploy
+        group: deploy
+        mode: '0755'
+
+    - name: Write the DB CA certificate
+      ansible.builtin.copy:
+        content: "{{ db_ca }}"
+        dest: "{{ project_root }}/db-ca.crt"
+        mode: '0644'
+
+    - name: Render .env.snipeit
+      no_log: true
+      ansible.builtin.template:
+        src: files/env.snipeit.j2
+        dest: "{{ project_root }}/.env.snipeit"
+        mode: '0600'
+
+    - name: Render docker-compose.yml
+      ansible.builtin.template:
+        src: files/docker-compose.yml.j2
+        dest: "{{ project_root }}/docker-compose.yml"
+        mode: '0644'
+
+    - name: Render Caddyfile
+      ansible.builtin.template:
+        src: files/Caddyfile.j2
+        dest: "{{ project_root }}/Caddyfile"
+        mode: '0644'
+      notify: Restart Caddy
+
+    - name: Pull images
+      ansible.builtin.command:
+        cmd: docker compose pull
+        chdir: "{{ project_root }}"
+      when: pull | bool
+
+    - name: Start services
+      ansible.builtin.command:
+        cmd: docker compose up -d
+        chdir: "{{ project_root }}"
+
+    - name: Show running containers
+      ansible.builtin.command:
+        cmd: docker ps
+      register: docker_ps
+      changed_when: false
+
+    - name: Print container status
+      ansible.builtin.debug:
+        msg: "{{ docker_ps.stdout_lines }}"
+
+  handlers:
+    - name: Restart Caddy
+      ansible.builtin.command:
+        cmd: docker compose restart caddy
+        chdir: "{{ project_root }}"

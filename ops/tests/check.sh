@@ -25,3 +25,10 @@ for k in APP_KEY APP_URL DB_HOST DB_PASSWORD DB_SSL_CA_PATH DB_SSL_VERIFY_SERVER
 done
 grep -q 'snipe/snipe-it:v8.8.6' .rendered/docker-compose.yml || { echo "FAIL image not pinned to v8.8.6"; exit 1; }
 ok "templates render and validate"
+
+# --- Task 4: db and deploy playbooks
+ansible-playbook --syntax-check db.yaml deploy.yaml >/dev/null
+[ "$(grep -c 'no_log: true' deploy.yaml)" -ge 2 ] || { echo "FAIL deploy.yaml must hide DB secrets with no_log"; exit 1; }
+grep -q 'that:' deploy.yaml || { echo "FAIL deploy.yaml must assert doctl returned DB host/password/CA"; exit 1; }
+grep -q 'sql_require_primary_key' db.yaml || { echo "FAIL db.yaml must turn off sql_require_primary_key"; exit 1; }
+ok "db and deploy playbooks"
