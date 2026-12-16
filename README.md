@@ -30,8 +30,8 @@ ansible-galaxy collection install -r requirements.yml
 ### Before setup (by hand, once)
 
 1. **MySQL cluster:** in the DO panel, create a MySQL 8 cluster. It's only for Snipe-IT. Put its ID (`doctl databases list`) in the vault as `do_db_cluster_id`.
-2. **Droplet:** Ubuntu 24.04, `s5-1vcpu-1gb-30gb`, in the **same region and VPC as the cluster**, with your SSH key added, monitoring on, backups off.
-3. **Spaces:** create a bucket for Snipe-IT (not the website's) and a Spaces access key. Put the bucket name, its region (e.g. `sfo3`) and the key in the vault as `spaces_*`.
+2. **Droplet:** Ubuntu 26.04, `s5-1vcpu-1gb-30gb`, in the **same region and VPC as the cluster**, with your SSH key added, public IPv4 on, IPv6 off, monitoring on, backups off.
+3. **Spaces:** create a **private** bucket for Snipe-IT (not the website's) and a Spaces access key. It never needs to be public: Snipe-IT serves photos and logos itself, at `/storage-proxy`. Put the bucket name, its region (e.g. `sfo3`) and the key in the vault as `spaces_*`.
 4. **DNS:** add an A record pointing `inventory.rootaccess.org` at the droplet.
 5. **Vault:** `ansible-vault edit vars/prod.yaml` and replace every `CHANGE_ME`.
 

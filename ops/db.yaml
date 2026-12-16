@@ -55,26 +55,19 @@
       register: droplets
       changed_when: false
 
-    - name: Find the droplet with this IP
-      ansible.builtin.set_fact:
-        droplet_id: >-
-          {%- for d in droplets.stdout | from_json -%}
-          {%- for n in d.networks.v4 | default([]) if n.ip_address == droplet_ip -%}{{ d.id }}{%- endfor -%}
-          {%- endfor -%}
+    - name: List the cluster's trusted sources
+      ansible.builtin.command: doctl databases firewalls list {{ cluster }} -o json
+      register: fw
+      changed_when: false
+
+    - name: Find the droplet and its firewall rule
+      ansible.builtin.include_tasks: tasks/find_droplet.yaml
 
     - name: Fail if no droplet has this IP
       ansible.builtin.assert:
         that: droplet_id | length > 0
         fail_msg: "No droplet in this DO account has IP {{ droplet_ip }}."
 
-    - name: List the cluster's trusted sources
-      ansible.builtin.command: doctl databases firewalls list {{ cluster }} -o json
-      register: fw
-      changed_when: false
-
     - name: Allow the droplet to connect
       ansible.builtin.command: doctl databases firewalls append {{ cluster }} --rule droplet:{{ droplet_id }}
-      when: >-
-        (fw.stdout | from_json | default([], true)
-         | selectattr('type', 'equalto', 'droplet')
-         | selectattr('value', 'equalto', droplet_id) | list | length) == 0
+      when: not (droplet_rule_exists | bool)

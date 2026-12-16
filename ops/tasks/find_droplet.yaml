@@ -1,0 +1,20 @@
+# Sets droplet_id (a string, '' if none) for the droplet whose IP is droplet_ip, and
+# droplet_rule_exists for whether the cluster already trusts it.
+# Needs registered doctl output: droplets (compute droplet list -o json), fw (databases firewalls list -o json).
+# `| string` matters: ansible-core 2.19+ keeps a lone template value's native type, and
+# DO's firewall rules hold the ID as a string. An empty result comes back as None, not ''.
+- name: Find the droplet with this IP
+  ansible.builtin.set_fact:
+    droplet_id: >-
+      {%- for d in droplets.stdout | from_json -%}
+      {%- for n in d.networks.v4 | default([]) if n.ip_address == droplet_ip -%}{{ d.id | string }}{%- endfor -%}
+      {%- endfor -%}
+
+- name: Check whether the cluster already trusts it
+  ansible.builtin.set_fact:
+    droplet_id: "{{ '' if droplet_id is none else droplet_id | string }}"
+    droplet_rule_exists: >-
+      {{ (fw.stdout | from_json | default([], true)
+          | selectattr('type', 'equalto', 'droplet')
+          | selectattr('value', 'equalto', '' if droplet_id is none else droplet_id | string)
+          | list | length) > 0 }}

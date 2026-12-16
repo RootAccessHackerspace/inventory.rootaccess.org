@@ -36,14 +36,27 @@
         db_password: "{{ user.password | default('') }}"
         db_ca: "{{ ca_raw if ca_raw.startswith('-----BEGIN') else (ca_raw | b64decode if ca_raw else '') }}"
 
+    # No no_log here: it would hide fail_msg, and the assert prints expressions, not values.
     - name: Stop if doctl returned nothing usable
-      no_log: true
       ansible.builtin.assert:
         that:
           - db_host | length > 0
           - db_password | length > 0
           - "'BEGIN CERTIFICATE' in db_ca"
         fail_msg: "doctl returned no DB host/password/CA. Is doctl logged in, and is do_db_cluster_id right?"
+
+    # .env.snipeit single-quotes these (Compose expands $ otherwise), so a ' or newline would break it.
+    - name: Stop if a value can't be single-quoted in .env.snipeit
+      ansible.builtin.assert:
+        that: "\"'\" not in item.value and '\\n' not in item.value"
+        fail_msg: "{{ item.key }} contains a single quote or a newline; change it in the vault."
+        quiet: true
+      loop: "{{ {'snipeit_app_key': snipeit_app_key, 'db_password': db_password,
+                 'spaces_access_key_id': spaces_access_key_id, 'spaces_secret_access_key': spaces_secret_access_key,
+                 'smtp_host': smtp_host, 'smtp_user': smtp_user, 'smtp_password': smtp_password,
+                 'mail_from_name': mail_from_name} | dict2items }}"
+      loop_control:
+        label: "{{ item.key }}"
 
     - name: Ensure project directory exists
       become: true
@@ -90,6 +103,27 @@
       ansible.builtin.command:
         cmd: docker compose up -d
         chdir: "{{ project_root }}"
+
+    # The image's startup.sh runs migrations but carries on if they fail, so the container
+    # looks healthy either way. Run them again here (a no-op when done), retrying while the
+    # container and DB connection come up, then confirm nothing is pending.
+    - name: Run Snipe-IT's migrations
+      ansible.builtin.command:
+        cmd: docker compose exec -T snipeit php artisan migrate --force --no-interaction
+        chdir: "{{ project_root }}"
+      register: migrate
+      until: migrate.rc == 0
+      retries: 20
+      delay: 6
+      changed_when: "'Nothing to migrate' not in migrate.stdout"
+
+    - name: Check no migrations are pending
+      ansible.builtin.command:
+        cmd: docker compose exec -T snipeit php artisan migrate:status --no-ansi
+        chdir: "{{ project_root }}"
+      register: migrate_status
+      changed_when: false
+      failed_when: migrate_status.rc != 0 or 'Pending' in migrate_status.stdout
 
     - name: Show running containers
       ansible.builtin.command:

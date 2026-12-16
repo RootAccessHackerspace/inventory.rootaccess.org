@@ -1,0 +1,23 @@
+# Runs the real tasks/find_droplet.yaml against fake doctl output.
+- name: Droplet lookup and firewall-rule guard
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    droplets: {stdout: '[{"id":111,"networks":{"v4":[{"ip_address":"10.0.0.5","type":"private"},{"ip_address":"203.0.113.100","type":"public"}]}},{"id":222,"networks":{"v4":[{"ip_address":"203.0.113.10","type":"public"}]}}]'}
+    fw: {stdout: '[{"type":"droplet","value":"222"}]'}
+  tasks:
+    - name: Exact IP match finds 222, as a string
+      ansible.builtin.include_tasks: ../tasks/find_droplet.yaml
+      vars: {droplet_ip: 203.0.113.10}
+    - ansible.builtin.assert:
+        that:
+          - droplet_id == '222'
+          - droplet_rule_exists | bool
+    - name: A prefix of another IP matches nothing
+      ansible.builtin.include_tasks: ../tasks/find_droplet.yaml
+      vars: {droplet_ip: 203.0.113.1}
+    - ansible.builtin.assert:
+        that:
+          - droplet_id == ''
+          - not (droplet_rule_exists | bool)

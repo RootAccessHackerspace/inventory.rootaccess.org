@@ -6,7 +6,7 @@
     group: root
     mode: '0755'
 
-# Ubuntu 24.04's sshd_config includes sshd_config.d/*.conf at the top, and the first
+# Ubuntu's sshd_config (24.04 and later) includes sshd_config.d/*.conf at the top, and the first
 # value sshd sees wins. A drop-in that sorts first beats both sshd_config and any
 # cloud-init drop-in (e.g. 50-cloud-init.conf turning PasswordAuthentication on).
 - name: Harden sshd with a first-sorting drop-in

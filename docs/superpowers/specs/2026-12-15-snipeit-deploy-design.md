@@ -17,7 +17,7 @@ to a running Snipe-IT.**
 
 ## Goals
 
-- `invoke setup --host=<droplet-ip>` on a fresh Ubuntu 24.04 droplet (root SSH
+- `invoke setup --host=<droplet-ip>` on a fresh Ubuntu 26.04 droplet (root SSH
   access) ends with Snipe-IT live at `https://inventory.rootaccess.org`.
 - Re-running it is safe: every step is idempotent.
 - Day-to-day commands match rootaccess.org: `invoke deploy`, `invoke kick`,

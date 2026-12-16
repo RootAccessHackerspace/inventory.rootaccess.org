@@ -23,6 +23,11 @@ for k in APP_KEY APP_URL DB_HOST DB_PASSWORD DB_SSL_CA_PATH DB_SSL_VERIFY_SERVER
          PUBLIC_AWS_ENDPOINT PRIVATE_AWS_BUCKET_ROOT MAIL_FROM_ADDR APP_TRUSTED_PROXIES; do
   grep -q "^$k=." .rendered/.env.snipeit || { echo "FAIL .env.snipeit missing $k"; exit 1; }
 done
+for kv in PUBLIC_S3_PROXY=true SECURE_COOKIES=true; do
+  grep -q "^$kv$" .rendered/.env.snipeit || { echo "FAIL .env.snipeit must set $kv"; exit 1; }
+done
+true && (cd .rendered && touch db-ca.crt && docker compose config 2>/dev/null) | grep -qF 'MAIL_PASSWORD: pa$$$$w0rd$$x' \
+  || { echo "FAIL compose mangles a \$ in secrets (quote values with single quotes)"; exit 1; }
 grep -q 'snipe/snipe-it:v8.8.6' .rendered/docker-compose.yml || { echo "FAIL image not pinned to v8.8.6"; exit 1; }
 ok "templates render and validate"
 
@@ -31,6 +36,10 @@ ansible-playbook --syntax-check db.yaml deploy.yaml >/dev/null
 [ "$(grep -c 'no_log: true' deploy.yaml)" -ge 2 ] || { echo "FAIL deploy.yaml must hide DB secrets with no_log"; exit 1; }
 grep -q 'that:' deploy.yaml || { echo "FAIL deploy.yaml must assert doctl returned DB host/password/CA"; exit 1; }
 grep -q 'sql_require_primary_key' db.yaml || { echo "FAIL db.yaml must turn off sql_require_primary_key"; exit 1; }
+ansible-playbook tests/droplet_lookup.yaml >/dev/null || { echo "FAIL droplet lookup fixture (run: ansible-playbook tests/droplet_lookup.yaml)"; exit 1; }
+grep -q 'migrate:status' deploy.yaml || { echo "FAIL deploy.yaml must check Snipe-IT's migrations ran"; exit 1; }
+if awk '/Stop if doctl returned nothing usable/{f=1} f&&/no_log: true/{print; exit} f&&/fail_msg/{exit}' deploy.yaml | grep -q no_log; then
+  echo "FAIL the doctl assert must not use no_log (it hides fail_msg)"; exit 1; fi
 ok "db and deploy playbooks"
 
 # --- Task 5: invoke entry points (--dry prints commands without running them)
