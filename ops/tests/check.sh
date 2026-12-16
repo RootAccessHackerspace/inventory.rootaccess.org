@@ -12,6 +12,7 @@ for setting in 'PermitRootLogin no' 'PasswordAuthentication no' 'KbdInteractiveA
   grep -q "$setting" tasks/sshd.yaml || { echo "FAIL sshd.yaml does not set: $setting"; exit 1; }
 done
 grep -q 'sshd_config.d/00-hardening.conf' tasks/sshd.yaml || { echo "FAIL sshd settings not in a first-sorting drop-in"; exit 1; }
+grep -qE "^retries *= *[3-9]" ansible.cfg || { echo "FAIL ansible.cfg must retry dropped SSH connections"; exit 1; }
 ok "bootstrap playbook"
 
 # --- Task 2: templates render and validate
