@@ -10,7 +10,7 @@ spaces_region: CHANGE_ME              # e.g. sfo3; the bucket's region
 spaces_access_key_id: CHANGE_ME
 spaces_secret_access_key: CHANGE_ME
 
-smtp_host: CHANGE_ME                  # copied from rootaccess.org's vault (scripts/copy-smtp-from-rootaccess.sh)
+smtp_host: CHANGE_ME
 smtp_port: 587
 smtp_user: CHANGE_ME
 smtp_password: CHANGE_ME
