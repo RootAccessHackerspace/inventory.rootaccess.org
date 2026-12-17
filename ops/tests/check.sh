@@ -21,7 +21,7 @@ docker compose -f .rendered/docker-compose.yml config -q
 docker run --rm -v "$PWD/.rendered/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine \
   caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1 || { echo "FAIL Caddyfile invalid"; exit 1; }
 for k in APP_KEY APP_URL DB_HOST DB_PASSWORD DB_SSL_CA_PATH DB_SSL_VERIFY_SERVER \
-         PUBLIC_AWS_ENDPOINT PRIVATE_AWS_BUCKET_ROOT MAIL_FROM_ADDR APP_TRUSTED_PROXIES; do
+         PUBLIC_AWS_ENDPOINT PRIVATE_AWS_BUCKET_ROOT MAIL_FROM_ADDR MAIL_EHLO_DOMAIN APP_TRUSTED_PROXIES; do
   grep -q "^$k=." .rendered/.env.snipeit || { echo "FAIL .env.snipeit missing $k"; exit 1; }
 done
 for kv in PUBLIC_S3_PROXY=true SECURE_COOKIES=true; do
