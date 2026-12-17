@@ -65,7 +65,7 @@ invoke deploy              # re-render config, pull images, restart what changed
 invoke deploy --no-pull    # config change only
 invoke kick                # restart everything (--snipeit or --caddy for one)
 invoke db-config           # re-check the cluster settings
-invoke bootstrap --user=deploy   # re-apply server setup
+invoke bootstrap --user=deploy   # re-apply server setup (no downtime; add --upgrade for a full package upgrade)
 ```
 
 ### Upgrading Snipe-IT

@@ -27,6 +27,7 @@
     cmd: /usr/sbin/sshd -T
   register: sshd_effective
   changed_when: false
+  check_mode: false   # read-only; lets --check verify the hardening too
 
 - name: Fail if the hardening did not take effect
   ansible.builtin.assert:

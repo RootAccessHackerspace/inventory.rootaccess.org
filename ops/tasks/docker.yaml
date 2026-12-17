@@ -44,8 +44,4 @@
     owner: root
     group: root
     mode: '0644'
-
-- name: Restart docker
-  ansible.builtin.service:
-    name: docker
-    state: restarted
+  notify: Restart docker

@@ -3,9 +3,17 @@
     update_cache: true
     cache_valid_time: 3600
 
+# Full upgrade only on the first bootstrap (or with --upgrade); after that,
+# unattended-upgrades applies security fixes on its own.
+- name: Check whether this host was bootstrapped before
+  ansible.builtin.stat:
+    path: /var/lib/inventory-bootstrapped
+  register: bootstrapped_marker
+
 - name: Upgrade system packages
   ansible.builtin.apt:
     upgrade: dist
+  when: not bootstrapped_marker.stat.exists or (upgrade | default(false) | bool)
 
 - name: Install baseline packages
   ansible.builtin.apt:

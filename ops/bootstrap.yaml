@@ -9,3 +9,16 @@
     - import_tasks: tasks/ufw.yaml
     - import_tasks: tasks/docker.yaml
     - import_tasks: tasks/sshd.yaml
+
+    - name: Mark the host as bootstrapped (later runs skip the full upgrade)
+      ansible.builtin.file:
+        path: /var/lib/inventory-bootstrapped
+        state: touch
+        modification_time: preserve
+        access_time: preserve
+
+  handlers:
+    - name: Restart docker
+      ansible.builtin.service:
+        name: docker
+        state: restarted

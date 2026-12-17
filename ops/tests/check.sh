@@ -13,6 +13,12 @@ for setting in 'PermitRootLogin no' 'PasswordAuthentication no' 'KbdInteractiveA
 done
 grep -q 'sshd_config.d/00-hardening.conf' tasks/sshd.yaml || { echo "FAIL sshd settings not in a first-sorting drop-in"; exit 1; }
 grep -qE "^retries *= *[3-9]" ansible.cfg || { echo "FAIL ansible.cfg must retry dropped SSH connections"; exit 1; }
+# re-runs must not disrupt a live host
+grep -q 'state: reset' tasks/ufw.yaml && { echo "FAIL ufw.yaml resets the firewall on every run"; exit 1; }
+grep -qE '^- name: Restart docker' tasks/docker.yaml && { echo "FAIL docker is restarted unconditionally; use the handler"; exit 1; }
+grep -q 'notify: Restart docker' tasks/docker.yaml || { echo "FAIL daemon.json change must notify the docker handler"; exit 1; }
+grep -q 'bootstrapped_marker.stat.exists' tasks/common.yaml || { echo "FAIL full upgrade must be first-run only"; exit 1; }
+invoke --dry bootstrap --user=deploy --upgrade 2>&1 | grep -q 'upgrade=true' || { echo "FAIL --upgrade not passed"; exit 1; }
 ok "bootstrap playbook"
 
 # --- Task 2: templates render and validate

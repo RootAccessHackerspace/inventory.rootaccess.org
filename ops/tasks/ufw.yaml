@@ -1,7 +1,3 @@
-- name: Reset UFW to defaults
-  community.general.ufw:
-    state: reset
-
 - name: Allow TCP ports
   community.general.ufw:
     rule: allow

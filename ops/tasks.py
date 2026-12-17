@@ -55,11 +55,14 @@ def db_config(ctx, host=None):
     ctx.run(f'ansible-playbook db.yaml -e droplet_ip={ip}', pty=True)
 
 
-@invoke.task(help={'root_key': f'SSH key for root (default {ROOT_KEY}); ignored with --user=deploy'})
-def bootstrap(ctx, host=None, user='root', limit=None, root_key=ROOT_KEY):
+@invoke.task(help={
+    'root_key': f'SSH key for root (default {ROOT_KEY}); ignored with --user=deploy',
+    'upgrade': 'Upgrade all system packages (always done on the first bootstrap)',
+})
+def bootstrap(ctx, host=None, user='root', limit=None, root_key=ROOT_KEY, upgrade=False):
     """Bootstrap a fresh server. Use --user=deploy if root login is already disabled."""
     limit_flag = f'-l {limit}' if limit else ''
-    extra_vars = f'ansible_user={user}'
+    extra_vars = f'ansible_user={user} upgrade={str(upgrade).lower()}'
     if user == 'root':
         extra_vars += f' ansible_ssh_private_key_file={root_key}'
     if host:
