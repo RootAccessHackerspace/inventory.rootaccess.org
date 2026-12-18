@@ -70,7 +70,15 @@ invoke bootstrap --user=deploy   # re-apply server setup (no downtime; add --upg
 
 ### Upgrading Snipe-IT
 
-Change `snipeit_image` in the vault (e.g. `snipe/snipe-it:v8.9.0`; never `latest`), then `invoke deploy`. Migrations run when the container starts. Read the release notes first.
+The server follows `snipe/snipe-it:v8-latest` (and `caddy:2-alpine`) automatically. A systemd timer on the droplet runs nightly at about 4am Pacific: it pulls the images and, only if one changed, recreates the stack, runs migrations, checks the site, and emails `autoupdate_notify_email` once (success or failure). If nothing changed, it does nothing and sends nothing. Pull errors with nothing changed go to the journal only. There is no automatic rollback; migrations are one-way, and DO keeps 7 days of DB backups.
+
+Major versions (v9) are manual: change `snipeit_image` in the vault (e.g. `snipe/snipe-it:v9-latest`), read the release notes, then `invoke deploy`.
+
+- **Pin a version:** set `snipeit_image` in the vault to an exact tag (e.g. `snipe/snipe-it:v8.9.0`), then `invoke deploy`. Caddy still follows `2-alpine`.
+- **Pause updates:** `sudo systemctl disable --now inventory-autoupdate.timer` (`invoke deploy` re-enables it).
+- **See runs:** `systemctl list-timers inventory-autoupdate.timer` and `journalctl -u inventory-autoupdate`.
+- **Run now:** `sudo systemctl start inventory-autoupdate`.
+- **Test the email:** `sudo inventory-autoupdate --test-email`.
 
 ### Moving to a new droplet
 

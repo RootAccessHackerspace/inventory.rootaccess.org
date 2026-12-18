@@ -1,6 +1,6 @@
 # Every key vars/prod.yaml (Vault-encrypted) must define. Placeholders only: never put real values here.
 snipeit_domain: inventory.rootaccess.org
-snipeit_image: snipe/snipe-it:v8.8.6
+snipeit_image: snipe/snipe-it:v8-latest   # v8-latest = newest v8 release, updated nightly by the droplet; pin an exact tag to stop that
 snipeit_app_key: "base64:CHANGE_ME"   # docker run --rm snipe/snipe-it:v8.8.6 php artisan key:generate --show
 
 do_db_cluster_id: CHANGE_ME           # doctl databases list
@@ -17,3 +17,5 @@ smtp_password: CHANGE_ME
 
 mail_from_addr: inventory@rootaccess.org
 mail_from_name: Root Access Inventory
+
+autoupdate_notify_email: derek@rootaccess.org   # gets mail only when the nightly auto-update changed something

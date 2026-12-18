@@ -124,6 +124,35 @@
       changed_when: false
       failed_when: migrate_status.rc != 0 or 'Pending' in migrate_status.stdout
 
+    - name: Render the auto-update script
+      become: true
+      ansible.builtin.template:
+        src: files/autoupdate.sh.j2
+        dest: /usr/local/sbin/inventory-autoupdate
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Render the auto-update systemd units
+      become: true
+      ansible.builtin.template:
+        src: "files/inventory-autoupdate.{{ item }}.j2"
+        dest: "/etc/systemd/system/inventory-autoupdate.{{ item }}"
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - service
+        - timer
+
+    - name: Enable the nightly auto-update timer
+      become: true
+      ansible.builtin.systemd:
+        name: inventory-autoupdate.timer
+        daemon_reload: true
+        enabled: true
+        state: started
+
     - name: Show running containers
       ansible.builtin.command:
         cmd: docker ps

@@ -35,8 +35,35 @@ for kv in PUBLIC_S3_PROXY=true SECURE_COOKIES=true; do
 done
 true && (cd .rendered && touch db-ca.crt && docker compose config 2>/dev/null) | grep -qF 'MAIL_PASSWORD: pa$$$$w0rd$$x' \
   || { echo "FAIL compose mangles a \$ in secrets (quote values with single quotes)"; exit 1; }
-grep -q 'snipe/snipe-it:v8.8.6' .rendered/docker-compose.yml || { echo "FAIL image not pinned to v8.8.6"; exit 1; }
+grep -q 'snipe/snipe-it:v8.8.6' .rendered/docker-compose.yml || { echo "FAIL image not rendered from snipeit_image"; exit 1; }
 ok "templates render and validate"
+
+# --- Auto-update: script and systemd units
+bash -n .rendered/autoupdate.sh || { echo "FAIL rendered autoupdate.sh has a syntax error"; exit 1; }
+grep -q 'flock -n' .rendered/autoupdate.sh || { echo "FAIL autoupdate.sh must take a lock"; exit 1; }
+grep -q -- '--ssl-reqd' .rendered/autoupdate.sh || { echo "FAIL autoupdate.sh must require STARTTLS"; exit 1; }
+grep -qF 'smtp://${host}:${port}/inventory.rootaccess.org' .rendered/autoupdate.sh || { echo "FAIL smtp URL must carry the site domain as the EHLO name"; exit 1; }
+! grep -qE -- '(--user|[[:space:]]-u)[[:space:]]' .rendered/autoupdate.sh || { echo "FAIL autoupdate.sh must not pass credentials with --user/-u"; exit 1; }
+grep -q 'notify@example.com' .rendered/autoupdate.sh || { echo "FAIL autoupdate.sh must mail autoupdate_notify_email"; exit 1; }
+grep -q '^autoupdate_notify_email:' vars/prod.example.yaml || { echo "FAIL prod.example.yaml missing autoupdate_notify_email"; exit 1; }
+grep -q 'snipe/snipe-it:v8-latest' vars/prod.example.yaml || { echo "FAIL prod.example.yaml must track v8-latest"; exit 1; }
+if command -v systemd-analyze >/dev/null 2>&1; then
+  vdir="$(mktemp -d)"
+  cp .rendered/inventory-autoupdate.service .rendered/inventory-autoupdate.timer "$vdir/"
+  printf '#!/bin/sh\n' > "$vdir/inventory-autoupdate"; chmod +x "$vdir/inventory-autoupdate"
+  sed -i "s|/usr/local/sbin/inventory-autoupdate|$vdir/inventory-autoupdate|" "$vdir/inventory-autoupdate.service"
+  if verify_out="$(systemd-analyze verify "$vdir/inventory-autoupdate.service" "$vdir/inventory-autoupdate.timer" 2>&1)"; then
+    ok "systemd units verify"
+  elif echo "$verify_out" | grep -qiE 'failed to connect|bus|permission|not supported|not found'; then
+    echo "skip systemd-analyze verify (cannot run here)"
+  else
+    echo "FAIL systemd-analyze verify: $verify_out"; rm -rf "$vdir"; exit 1
+  fi
+  rm -rf "$vdir"
+else
+  echo "skip systemd-analyze verify (not installed)"
+fi
+ok "auto-update script and units"
 
 # --- Task 4: db and deploy playbooks
 ansible-playbook --syntax-check db.yaml deploy.yaml >/dev/null

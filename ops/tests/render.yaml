@@ -8,6 +8,7 @@
   vars:
     out: "{{ playbook_dir }}/../.rendered"
     src: "{{ playbook_dir }}/../files"
+    project_root: /srv/inventory
   tasks:
     - ansible.builtin.file:
         path: "{{ out }}"
@@ -19,3 +20,6 @@
         - { src: docker-compose.yml.j2, dest: docker-compose.yml }
         - { src: Caddyfile.j2, dest: Caddyfile }
         - { src: env.snipeit.j2, dest: .env.snipeit }
+        - { src: autoupdate.sh.j2, dest: autoupdate.sh }
+        - { src: inventory-autoupdate.service.j2, dest: inventory-autoupdate.service }
+        - { src: inventory-autoupdate.timer.j2, dest: inventory-autoupdate.timer }

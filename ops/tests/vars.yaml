@@ -17,5 +17,6 @@ smtp_password: 'pa$$w0rd$x'
 
 mail_from_addr: inventory@rootaccess.org
 mail_from_name: Root Access Inventory
+autoupdate_notify_email: notify@example.com
 db_host: private-db.example.com
 db_password: test-password
