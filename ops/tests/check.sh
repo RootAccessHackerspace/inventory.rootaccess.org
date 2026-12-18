@@ -43,7 +43,7 @@ bash -n .rendered/autoupdate.sh || { echo "FAIL rendered autoupdate.sh has a syn
 grep -q 'flock -n' .rendered/autoupdate.sh || { echo "FAIL autoupdate.sh must take a lock"; exit 1; }
 grep -q -- '--ssl-reqd' .rendered/autoupdate.sh || { echo "FAIL autoupdate.sh must require STARTTLS"; exit 1; }
 grep -qF 'smtp://${host}:${port}/inventory.rootaccess.org' .rendered/autoupdate.sh || { echo "FAIL smtp URL must carry the site domain as the EHLO name"; exit 1; }
-! grep -vE 'DB_USERNAME|date -u' .rendered/autoupdate.sh | grep -qE -- '(--user|[[:space:]]-u)[[:space:]]' || { echo "FAIL autoupdate.sh must not pass credentials with --user/-u"; exit 1; }
+! grep -vE 'DB_USERNAME|date -u' .rendered/autoupdate.sh | grep -qE -- '(--user([=[:space:]]|$)|[[:space:]]-u([[:space:]]|"|'"'"'|\$|=))' || { echo "FAIL autoupdate.sh must not pass credentials with --user/-u"; exit 1; }
 grep -q 'notify@example.com' .rendered/autoupdate.sh || { echo "FAIL autoupdate.sh must mail autoupdate_notify_email"; exit 1; }
 grep -q '^autoupdate_notify_email:' vars/prod.example.yaml || { echo "FAIL prod.example.yaml missing autoupdate_notify_email"; exit 1; }
 grep -q 'snipe/snipe-it:v8-latest' vars/prod.example.yaml || { echo "FAIL prod.example.yaml must track v8-latest"; exit 1; }
@@ -54,7 +54,7 @@ if command -v systemd-analyze >/dev/null 2>&1; then
   sed -i "s|/usr/local/sbin/inventory-autoupdate|$vdir/inventory-autoupdate|" "$vdir/inventory-autoupdate.service"
   if verify_out="$(systemd-analyze verify "$vdir/inventory-autoupdate.service" "$vdir/inventory-autoupdate.timer" 2>&1)"; then
     ok "systemd units verify"
-  elif echo "$verify_out" | grep -qiE 'failed to connect|bus|permission|not supported|not found'; then
+  elif echo "$verify_out" | grep -qiE 'failed to connect to (system )?bus|no (such )?(file or directory).*(dbus|systemd)|system has not been booted|running in a chroot|operation not permitted'; then
     echo "skip systemd-analyze verify (cannot run here)"
   else
     echo "FAIL systemd-analyze verify: $verify_out"; rm -rf "$vdir"; exit 1
@@ -72,6 +72,8 @@ bash tests/caddy_maintenance.sh || { echo "FAIL caddy maintenance test"; exit 1;
 ok "caddy maintenance page"
 bash tests/restore_swap.sh || { echo "FAIL restore/swap test"; exit 1; }
 ok "database restore and swap"
+bash tests/autoupdate_flow.sh || { echo "FAIL autoupdate flow scenarios"; exit 1; }
+ok "auto-update flow scenarios"
 
 # --- Task 4: db and deploy playbooks
 ansible-playbook --syntax-check db.yaml deploy.yaml >/dev/null

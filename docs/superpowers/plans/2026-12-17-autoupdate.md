@@ -96,3 +96,23 @@ Tests (local, no server):
 - Keep all existing checks green.
 
 README: maintenance flag (on/off by hand), where dumps live and how many, what a "FAILED, rolled back" email means and what to do, what "rollback FAILED" means (site stays in maintenance; restore by hand from the named dump; turn maintenance off), that a skipped release is listed in `/var/lib/inventory-autoupdate/skip-snipeit` (delete the line to retry), and that a manual `invoke deploy` would deploy whatever `v8-latest` points to, skipped or not.
+
+---
+
+# Round 3: review fixes (`ops/files/autoupdate.sh.j2`, tests, units)
+
+1. Latch: a normal run exits 1 (no pull, no email) if `maintenance/on` or `/var/lib/inventory-autoupdate/needs-attention` exists. Failed image ID goes in the skip list before rollback is attempted; a failed rollback writes `needs-attention` (time, step, dump path). Only the operator removes it.
+2. Image refs from `docker compose config --images "$svc"`; a stopped container, or an undeterminable pulled image ID, is an error (exit 1, no changes, no email).
+3. Internal health check runs curl inside the snipeit container (first response must be 200). Caddy is updated after the snipeit flow; a Caddy failure is reported in the same email and never triggers a DB rollback.
+4. EXIT/ERR trap: if the script dies while it holds maintenance mode, send "Update ABORTED at line N" and write `needs-attention`. Backup prune is `|| true`. `TimeoutStartSec=60min`.
+5. Timeouts: SMTP `--connect-timeout 10 --max-time 60`; public check `--max-time 15`.
+6. `--maintenance` works without the lock; `--test-email` takes it or says "an update is running" and exits 1.
+7. A skipped release re-tags the running image ID onto the ref.
+8. Jinja values assigned in bash use `| quote`.
+9. `restore_swap`: `SET SESSION lock_wait_timeout=60`, consistent backtick quoting, line-by-line table lists.
+10. `--ssl-verify-server-cert` with `--ssl-ca`.
+11. Emails read the new version only after a successful recreate, else "image <short id>".
+12. Log tails: strip `\r`, cut lines to 900 chars.
+13. Rollback after a failed public check says edits made on the new version were discarded.
+14. `check.sh`: stricter credential-flag guard; `systemd-analyze` skips only when it can't run here.
+Tests: `ops/tests/autoupdate_flow.sh` runs the rendered script against stub `docker`/`curl` (scenarios a-i).

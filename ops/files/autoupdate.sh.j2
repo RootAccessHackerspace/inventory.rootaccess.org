@@ -1,30 +1,35 @@
 #!/usr/bin/env bash
 # Rendered by deploy.yaml to /usr/local/sbin/inventory-autoupdate. Edit the template, not the server copy.
 # Nightly: pull images; if any changed, update. When Snipe-IT changed: maintenance page on, dump the DB,
-# recreate, migrate, health-check; on failure restore the dump and roll back. Emails only when something changed.
-# Nothing changed => no output, no email. Holds no secrets: SMTP and DB settings are read at run time.
-set -euo pipefail
+# recreate, migrate, health-check; on failure restore the dump and roll back. Then Caddy, if it changed.
+# Emails only when something changed. Holds no secrets: SMTP and DB settings are read at run time.
+set -Eeuo pipefail
 
-PROJECT={{ project_root }}
+# AUTOUPDATE_* overrides exist for tests/autoupdate_flow.sh; the systemd unit never sets them.
+DEFAULT_PROJECT={{ project_root | quote }}
+PROJECT="${AUTOUPDATE_PROJECT:-$DEFAULT_PROJECT}"
 ENV_FILE=$PROJECT/.env.snipeit
-DOMAIN={{ snipeit_domain }}
-NOTIFY_TO={{ autoupdate_notify_email }}
-MAINT_DIR=$PROJECT/maintenance
-BACKUP_DIR=/var/backups/inventory
-STATE_DIR=/var/lib/inventory-autoupdate
+DOMAIN={{ snipeit_domain | quote }}
+NOTIFY_TO={{ autoupdate_notify_email | quote }}
+MAINT_DIR="${AUTOUPDATE_MAINT_DIR:-$PROJECT/maintenance}"
+BACKUP_DIR="${AUTOUPDATE_BACKUP_DIR:-/var/backups/inventory}"
+STATE_DIR="${AUTOUPDATE_STATE_DIR:-/var/lib/inventory-autoupdate}"
+LOCK_FILE="${AUTOUPDATE_LOCK_FILE:-/run/inventory-autoupdate.lock}"
 SKIP_FILE=$STATE_DIR/skip-snipeit
+ATTENTION_FILE=$STATE_DIR/needs-attention
 KEEP_DUMPS=14
 ROLLBACK_TAG=inventory/snipeit:rollback
 
 # Run a command inside the snipeit container (stdin/stdout pass through). Tests override this.
 SNIPEIT_EXEC=(docker compose exec -T snipeit)
 
-# Internal health check, from the caddy container straight to snipeit (the public URL shows the
-# maintenance page while the flag is set). Adjust the URL and headers here only.
-INTERNAL_URL=http://snipeit/login
+# Internal health check: curl inside the snipeit container, straight to Apache, bypassing Caddy (the public
+# URL shows the maintenance page while the flag is set). The first response must be 200 (no -L).
+# Adjust the URL and headers here only.
+INTERNAL_URL=http://localhost/login
 internal_check_cmd() {
-  docker compose exec -T caddy wget -S -O /dev/null \
-    --header "Host: {{ snipeit_domain }}" --header "X-Forwarded-Proto: https" "$INTERNAL_URL"
+  "${SNIPEIT_EXEC[@]}" curl -s -o /dev/null -w '%{http_code}' --max-time 15 \
+    -H "Host: $DOMAIN" -H 'X-Forwarded-Proto: https' "$INTERNAL_URL"
 }
 
 # Value of KEY from .env.snipeit, minus one pair of surrounding single quotes.
@@ -55,13 +60,13 @@ send_mail() {
     printf 'MIME-Version: 1.0\n'
     printf 'Content-Type: text/plain; charset=UTF-8\n'
     printf '\n'
-    printf '%s\n' "$body"
+    printf '%s\n' "$body" | tr -d '\r' | cut -c1-900
   } | sed 's/$/\r/' > "$msg"
   # Escape for curl's config-file quoting. The credentials never appear in argv.
   esc_user="$(printf '%s' "$user" | sed 's/[\\"]/\\&/g')"
   esc_pass="$(printf '%s' "$pass" | sed 's/[\\"]/\\&/g')"
   # The domain in the URL path is the EHLO name (Gmail's relay rejects non-FQDN hostnames).
-  if ! curl --silent --show-error --ssl-reqd \
+  if ! curl --silent --show-error --ssl-reqd --connect-timeout 10 --max-time 60 \
       --url "smtp://${host}:${port}/{{ snipeit_domain }}" \
       --mail-from "$from_addr" --mail-rcpt "$NOTIFY_TO" \
       --upload-file "$msg" \
@@ -73,23 +78,31 @@ send_mail() {
   rm -f "$msg"
 }
 
-# ---- maintenance flag (read by Caddy; no restart needed)
+# ---- maintenance flag (read by Caddy per request; no restart needed)
 maint() {
   case "$1" in
-    on) mkdir -p "$MAINT_DIR"; touch "$MAINT_DIR/on" ;;
+    on) mkdir -p "$MAINT_DIR"; touch "$MAINT_DIR/on"; chmod 0644 "$MAINT_DIR/on" ;;
     off) rm -f "$MAINT_DIR/on" ;;
-    *) echo "usage: maint on|off" >&2; return 2 ;;
+    *) echo "usage: --maintenance on|off" >&2; return 2 ;;
   esac
 }
 
+# The update's own use of the flag; IN_MAINT drives the EXIT trap.
+IN_MAINT=0
+maint_on() { maint on; IN_MAINT=1; }
+maint_off() { maint off; IN_MAINT=0; }
+
 # ---- database helpers: the clients run inside the snipeit container, using its own DB_* env,
 # so the password never appears on the host's process list.
-DBENV='export MYSQL_PWD="$DB_PASSWORD"; SSL=--skip-ssl; [ -z "${DB_SSL_CA_PATH:-}" ] || SSL="--ssl-ca=$DB_SSL_CA_PATH"; ARGS="-h $DB_HOST -P ${DB_PORT:-3306} -u $DB_USERNAME $SSL"; '
+DBENV='export MYSQL_PWD="$DB_PASSWORD"; SSL=--skip-ssl; [ -z "${DB_SSL_CA_PATH:-}" ] || SSL="--ssl-ca=$DB_SSL_CA_PATH --ssl-verify-server-cert"; ARGS="-h $DB_HOST -P ${DB_PORT:-3306} -u $DB_USERNAME $SSL"; '
 
 db_name() { "${SNIPEIT_EXEC[@]}" sh -c 'printf %s "$DB_DATABASE"'; }
 
 # SQL on stdin, bare tab-separated rows on stdout.
 sql() { "${SNIPEIT_EXEC[@]}" sh -c "${DBENV}"'exec mysql $ARGS -N -B'; }
+
+# Backtick-quote an identifier.
+qi() { local x="${1//\`/\`\`}"; printf '`%s`' "$x"; }
 
 # Dump the app database as gzip to $1. Warnings on stderr are ignored; the exit code decides.
 dump_db() {
@@ -113,22 +126,24 @@ import_into() { "${SNIPEIT_EXEC[@]}" sh -c "${DBENV}"'exec mysql $ARGS "$1"' sh 
 # restore_swap DUMP: import into a fresh <db>_restore, then swap it in with one RENAME TABLE.
 # The old tables end up in <db>_failed. Nothing is touched if the import fails.
 restore_swap() {
-  local dump="$1" db t stmt="" cur new
+  local dump="$1" db t stmt="" cur new lock='SET SESSION lock_wait_timeout=60; '
   db="$(db_name)"
-  printf 'DROP DATABASE IF EXISTS `%s_restore`; CREATE DATABASE `%s_restore`;\n' "$db" "$db" | sql || return 1
+  printf '%sDROP DATABASE IF EXISTS %s; CREATE DATABASE %s;\n' "$lock" "$(qi "${db}_restore")" "$(qi "${db}_restore")" | sql || return 1
   gunzip -c "$dump" | import_into "${db}_restore" || return 1
   new="$(printf "SELECT table_name FROM information_schema.tables WHERE table_schema='%s_restore' AND table_type='BASE TABLE' ORDER BY 1;\n" "$db" | sql)" || return 1
   cur="$(printf "SELECT table_name FROM information_schema.tables WHERE table_schema='%s' AND table_type='BASE TABLE' ORDER BY 1;\n" "$db" | sql)" || return 1
   [ -n "$new" ] || return 1
-  printf 'DROP DATABASE IF EXISTS `%s_failed`; CREATE DATABASE `%s_failed`;\n' "$db" "$db" | sql || return 1
-  for t in $cur; do
-    stmt="${stmt:+$stmt, }\`$db\`.\`$t\` TO \`${db}_failed\`.\`$t\`"
-  done
-  for t in $new; do
-    stmt="${stmt:+$stmt, }\`${db}_restore\`.\`$t\` TO \`$db\`.\`$t\`"
-  done
-  printf 'RENAME TABLE %s;\n' "$stmt" | sql || return 1
-  printf 'DROP DATABASE `%s_restore`;\n' "$db" | sql || true
+  printf '%sDROP DATABASE IF EXISTS %s; CREATE DATABASE %s;\n' "$lock" "$(qi "${db}_failed")" "$(qi "${db}_failed")" | sql || return 1
+  if [ -n "$cur" ]; then
+    while IFS= read -r t; do
+      stmt="${stmt:+$stmt, }$(qi "$db").$(qi "$t") TO $(qi "${db}_failed").$(qi "$t")"
+    done <<< "$cur"
+  fi
+  while IFS= read -r t; do
+    stmt="${stmt:+$stmt, }$(qi "${db}_restore").$(qi "$t") TO $(qi "$db").$(qi "$t")"
+  done <<< "$new"
+  printf '%sRENAME TABLE %s;\n' "$lock" "$stmt" | sql || return 1
+  printf '%sDROP DATABASE %s;\n' "$lock" "$(qi "${db}_restore")" | sql || true
 }
 
 # ---- tests source this file for the functions above
@@ -136,65 +151,53 @@ if [ "${INVENTORY_AUTOUPDATE_LIB:-}" = 1 ]; then
   return 0 2>/dev/null || exit 0
 fi
 
-exec 9>/run/inventory-autoupdate.lock
+# ---- arguments that don't need the update lock
+if [ "${1:-}" = "--maintenance" ]; then
+  maint "${2:-}"
+  echo "maintenance ${2:-}"
+  exit 0
+fi
+
+exec 9>"$LOCK_FILE"
+if [ "${1:-}" = "--test-email" ]; then
+  flock -n 9 || { echo "inventory-autoupdate: an update is running" >&2; exit 1; }
+  cd "$PROJECT"
+  send_mail "[inventory] auto-update test" "Mail from the nightly auto-update on $(hostname) works."
+  echo "test email sent to $NOTIFY_TO"
+  exit 0
+fi
 flock -n 9 || exit 0
 
 cd "$PROJECT"
 
-case "${1:-}" in
-  --test-email)
-    send_mail "[inventory] auto-update test" "Mail from the nightly auto-update on $(hostname) works."
-    echo "test email sent to $NOTIFY_TO"
-    exit 0 ;;
-  --maintenance)
-    maint "${2:-}"
-    echo "maintenance ${2:-}"
-    exit 0 ;;
-esac
+# ---- latch: after a failure that needs a human, do nothing until the operator clears it
+if [ -e "$MAINT_DIR/on" ]; then
+  echo "inventory-autoupdate: maintenance flag $MAINT_DIR/on is set; not updating" >&2
+  exit 1
+fi
+if [ -e "$ATTENTION_FILE" ]; then
+  echo "inventory-autoupdate: $ATTENTION_FILE exists (a previous update needs attention); not updating" >&2
+  exit 1
+fi
 
 SERVICES="caddy snipeit"
+declare -A OLD_ID NEW_ID REF
+CHANGED=""
+OLD_VERSION="unknown"
+FAILED_STEP=""
+DUMP=""
+RECREATED=0
+FINAL_SENT=0
+ABORT_LINE=""
 
-container_id() { docker compose ps -q "$1" 2>/dev/null | head -n1 || true; }
+has_changed() { case " $CHANGED " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+short() { local s="${1#sha256:}"; printf '%s' "${s:0:12}"; }
+
+service_logs() { docker compose logs --no-color --tail 60 "$1" 2>&1 | tr -d '\r' | cut -c1-900 || true; }
 
 snipeit_version() {
   docker compose exec -T snipeit php -r 'echo (include "config/version.php")["app_version"];' 2>/dev/null || echo unknown
 }
-
-declare -A OLD_ID NEW_ID REF
-for svc in $SERVICES; do
-  cid="$(container_id "$svc")"
-  if [ -n "$cid" ]; then
-    OLD_ID[$svc]="$(docker inspect -f '{% raw %}{{.Image}}{% endraw %}' "$cid")"
-    REF[$svc]="$(docker inspect -f '{% raw %}{{.Config.Image}}{% endraw %}' "$cid")"
-  else
-    OLD_ID[$svc]="none"
-    REF[$svc]="$(docker compose config --images | grep -i "$svc" | head -n1 || true)"
-  fi
-done
-OLD_VERSION="$(snipeit_version || echo unknown)"
-
-if ! docker compose pull --quiet; then
-  echo "inventory-autoupdate: docker compose pull failed" >&2
-  exit 1
-fi
-
-CHANGED=""
-for svc in $SERVICES; do
-  NEW_ID[$svc]="$(docker image inspect -f '{% raw %}{{.Id}}{% endraw %}' "${REF[$svc]}" 2>/dev/null || echo unknown)"
-  if [ "${OLD_ID[$svc]}" != "${NEW_ID[$svc]}" ]; then
-    # A snipeit release that already failed here is skipped (silently) until a different image appears.
-    if [ "$svc" = snipeit ] && [ -f "$SKIP_FILE" ] && grep -qxF "${NEW_ID[$svc]}" "$SKIP_FILE"; then
-      continue
-    fi
-    CHANGED="$CHANGED $svc"
-  fi
-done
-CHANGED="${CHANGED# }"
-[ -n "$CHANGED" ] || exit 0
-
-has_changed() { case " $CHANGED " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
-
-short() { local s="${1#sha256:}"; printf '%s' "${s:0:12}"; }
 
 changed_summary() {
   local svc
@@ -206,7 +209,75 @@ changed_summary() {
   fi
 }
 
-snipeit_logs() { docker compose logs --no-color --tail 60 snipeit 2>&1 || true; }
+write_attention() {
+  mkdir -p "$STATE_DIR"
+  printf '%s\nfailed at: %s\ndump: %s\n' "$(date -u +%FT%TZ)" "$1" "${DUMP:-none}" > "$ATTENTION_FILE"
+}
+
+# Safety net: if we die while holding maintenance mode without having sent a final email, say so.
+on_exit() {
+  local rc=$?
+  trap - EXIT ERR
+  set +e
+  if [ "$IN_MAINT" = 1 ] && [ "$rc" -ne 0 ] && [ "$FINAL_SENT" != 1 ]; then
+    FINAL_SENT=1
+    write_attention "unexpected exit at line ${ABORT_LINE:-unknown}"
+    send_mail "[inventory] Update ABORTED at line ${ABORT_LINE:-unknown}: site left in maintenance mode" \
+      "$(printf 'The auto-update script exited unexpectedly (status %s) at line %s while the site was in maintenance mode.\nThe site is still in maintenance mode and further updates are blocked until you remove %s.\nDatabase dump taken before the update: %s\n\nChanged services:\n%s\n\nLast 60 lines of snipeit logs:\n%s\n' \
+        "$rc" "${ABORT_LINE:-unknown}" "$ATTENTION_FILE" "${DUMP:-none}" "$(changed_summary)" "$(service_logs snipeit)")"
+  fi
+  exit "$rc"
+}
+trap 'ABORT_LINE=$LINENO' ERR
+trap on_exit EXIT
+trap 'exit 143' TERM INT HUP
+
+# ---- gather current state
+for svc in $SERVICES; do
+  REF[$svc]="$(docker compose config --images "$svc" | head -n1)" || REF[$svc]=""
+  if [ -z "${REF[$svc]}" ]; then
+    echo "inventory-autoupdate: cannot determine the image for $svc" >&2
+    exit 1
+  fi
+  cid="$(docker compose ps -q "$svc" | head -n1)" || cid=""
+  if [ -z "$cid" ]; then
+    echo "inventory-autoupdate: service $svc is not running; not touching a stopped stack" >&2
+    exit 1
+  fi
+  OLD_ID[$svc]="$(docker inspect -f '{% raw %}{{.Image}}{% endraw %}' "$cid")" || OLD_ID[$svc]=""
+  if [ -z "${OLD_ID[$svc]}" ]; then
+    echo "inventory-autoupdate: cannot read the running image of $svc" >&2
+    exit 1
+  fi
+done
+OLD_VERSION="$(snipeit_version || echo unknown)"
+
+if ! docker compose pull --quiet; then
+  echo "inventory-autoupdate: docker compose pull failed" >&2
+  exit 1
+fi
+
+for svc in $SERVICES; do
+  NEW_ID[$svc]="$(docker image inspect -f '{% raw %}{{.Id}}{% endraw %}' "${REF[$svc]}" 2>/dev/null)" || NEW_ID[$svc]=""
+  if [ -z "${NEW_ID[$svc]}" ]; then
+    echo "inventory-autoupdate: cannot determine the pulled image ID for $svc (${REF[$svc]})" >&2
+    exit 1
+  fi
+done
+
+for svc in $SERVICES; do
+  if [ "${OLD_ID[$svc]}" != "${NEW_ID[$svc]}" ]; then
+    # A snipeit release that already failed here is skipped (silently) until a different image appears.
+    if [ "$svc" = snipeit ] && [ -f "$SKIP_FILE" ] && grep -qxF "${NEW_ID[$svc]}" "$SKIP_FILE"; then
+      # Point the tag back at what is running so a stray `docker compose up -d` can't deploy the bad release.
+      docker tag "${OLD_ID[$svc]}" "${REF[$svc]}"
+      continue
+    fi
+    CHANGED="$CHANGED $svc"
+  fi
+done
+CHANGED="${CHANGED# }"
+[ -n "$CHANGED" ] || exit 0
 
 migrate() {
   local i out
@@ -225,122 +296,126 @@ migrate() {
 
 # Public site, through Caddy.
 healthy() {
-  local deadline=$((SECONDS + 300)) code
-  while [ "$SECONDS" -lt "$deadline" ]; do
-    code="$(curl -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/login" || true)"
+  local deadline=$((SECONDS + ${AUTOUPDATE_HEALTH_TIMEOUT:-300})) code
+  while :; do
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "https://${DOMAIN}/login" || true)"
     [ "$code" = "200" ] && return 0
+    [ "$SECONDS" -lt "$deadline" ] || return 1
     sleep 5
   done
-  return 1
 }
 
-# Snipe-IT directly from the caddy container; works while the maintenance page is up.
 internal_healthy() {
-  local deadline=$((SECONDS + 300)) out
-  while [ "$SECONDS" -lt "$deadline" ]; do
-    out="$(internal_check_cmd 2>&1 || true)"
-    if printf '%s\n' "$out" | grep -qE '^ *HTTP/[0-9.]+ 200'; then
-      return 0
-    fi
+  local deadline=$((SECONDS + ${AUTOUPDATE_HEALTH_TIMEOUT:-300})) code
+  while :; do
+    code="$(internal_check_cmd 2>/dev/null || true)"
+    [ "$code" = "200" ] && return 0
+    [ "$SECONDS" -lt "$deadline" ] || return 1
     sleep 5
   done
-  return 1
 }
-
-# Plain failure (no rollback possible or needed).
-fail() {
-  local step="$1" logs
-  echo "inventory-autoupdate: FAILED at $step" >&2
-  logs="$(snipeit_logs)"
-  send_mail "[inventory] Update FAILED at $step" "$(printf 'Auto-update failed at: %s\n\nChanged services:\n%s\n\nLast 60 lines of snipeit logs:\n%s\n' "$step" "$(changed_summary)" "$logs")" || true
-  exit 1
-}
-
-success_mail() {
-  local new_version subject
-  new_version="$(snipeit_version || echo unknown)"
-  if has_changed snipeit; then
-    subject="[inventory] Updated: Snipe-IT $OLD_VERSION -> $new_version"
-  else
-    subject="[inventory] Updated: $CHANGED"
-  fi
-  send_mail "$subject" "$(printf 'Auto-update succeeded.\n\nChanged services:\n%s\nSnipe-IT version now: %s\n' "$(changed_summary)" "$new_version")"
-}
-
-# ---- Caddy-only update: no maintenance, no dump
-if ! has_changed snipeit; then
-  docker compose up -d --no-deps caddy || fail "docker compose up caddy"
-  healthy || fail "health check"
-  docker image prune -f >/dev/null || true
-  success_mail
-  exit 0
-fi
-
-# ---- No running Snipe-IT to dump or roll back to: plain update
-if [ "${OLD_ID[snipeit]}" = none ]; then
-  docker compose up -d || fail "docker compose up"
-  migrate || fail "migrations"
-  healthy || fail "health check"
-  docker image prune -f >/dev/null || true
-  success_mail
-  exit 0
-fi
-
-# ---- Snipe-IT update: maintenance, backup, update, rollback on failure
-FAILED_STEP=""
-DUMP=""
-
-docker tag "${OLD_ID[snipeit]}" "$ROLLBACK_TAG"
-maint on
-
-umask 077
-install -d -m 0700 "$BACKUP_DIR" "$STATE_DIR"
-DUMP="$BACKUP_DIR/snipeit-$(date -u +%Y%m%dT%H%M%SZ)-${OLD_VERSION}.sql.gz"
-if ! { dump_db "$DUMP" && verify_dump "$DUMP"; }; then
-  rm -f "$DUMP"
-  maint off
-  docker rmi "$ROLLBACK_TAG" >/dev/null 2>&1 || true
-  echo "inventory-autoupdate: backup failed, update skipped" >&2
-  send_mail "[inventory] Update skipped: backup failed" "$(printf 'The database dump failed or did not verify, so nothing was changed.\n\nPending updates:\n%s\n' "$(changed_summary)")" || true
-  exit 1
-fi
-# Keep the newest $KEEP_DUMPS dumps.
-ls -1t "$BACKUP_DIR"/snipeit-*.sql.gz | tail -n +$((KEEP_DUMPS + 1)) | xargs -r rm -f
 
 update_snipeit() {
-  docker compose up -d || { FAILED_STEP="docker compose up"; return 1; }
+  docker compose up -d --no-deps snipeit || { FAILED_STEP="docker compose up"; return 1; }
+  RECREATED=1
   migrate || { FAILED_STEP="migrations"; return 1; }
   internal_healthy || { FAILED_STEP="health check"; return 1; }
 }
 
+# Restore the dump and the old image. Maintenance stays on throughout.
 rollback() {
-  local logs new_version
-  logs="$(snipeit_logs)"
-  maint on
+  local logs desc discarded=""
+  logs="$(service_logs snipeit)"
+  maint_on
+  # Record the bad release first, whatever happens next, so later nights don't retry it.
+  mkdir -p "$STATE_DIR"
+  printf '%s\n' "${NEW_ID[snipeit]}" >> "$SKIP_FILE"
+  if [ "$RECREATED" = 1 ]; then
+    desc="Snipe-IT $(snipeit_version || echo unknown)"
+  else
+    desc="image $(short "${NEW_ID[snipeit]}")"
+  fi
   echo "inventory-autoupdate: FAILED at $FAILED_STEP, rolling back" >&2
-  new_version="$(snipeit_version || echo unknown)"
   if docker tag "$ROLLBACK_TAG" "${REF[snipeit]}" \
      && docker compose up -d --no-deps --force-recreate snipeit \
      && restore_swap "$DUMP" \
      && docker compose restart snipeit \
      && internal_healthy; then
-    mkdir -p "$STATE_DIR"
-    printf '%s\n' "${NEW_ID[snipeit]}" >> "$SKIP_FILE"
-    maint off
+    maint_off
     healthy || true
-    send_mail "[inventory] Update to $new_version FAILED, rolled back to $OLD_VERSION" "$(printf 'The update failed at: %s\n\nThe database was restored from %s and the previous image was restarted. This release will be skipped until a different image appears.\nThe failed schema is kept as a *_failed database until the next successful update.\n\nChanged services:\n%s\n\nLast 60 lines of snipeit logs (before rollback):\n%s\n' "$FAILED_STEP" "$DUMP" "$(changed_summary)" "$logs")" || true
+    if [ "$FAILED_STEP" = "public health check" ]; then
+      discarded="NOTE: the site was open on the new version for a few minutes before this failed; any edits made in that time were discarded by the restore."
+    fi
+    FINAL_SENT=1
+    send_mail "[inventory] Update to $desc FAILED, rolled back to $OLD_VERSION" "$(printf 'The update failed at: %s\n\nThe database was restored from %s and the previous image was restarted. This release will be skipped until a different image appears.\nThe failed schema is kept as a *_failed database until the next successful update.\n%s\n\nChanged services:\n%s\n\nLast 60 lines of snipeit logs (before rollback):\n%s\n' "$FAILED_STEP" "$DUMP" "$discarded" "$(changed_summary)" "$logs")" || true
     exit 1
   fi
   echo "inventory-autoupdate: ROLLBACK FAILED; maintenance mode left on" >&2
-  send_mail "[inventory] Update FAILED and rollback FAILED: site is in maintenance mode" "$(printf 'The update failed at: %s\nThen the automatic rollback failed too. The site is in MAINTENANCE MODE (rm %s/on to turn it off).\n\nDatabase dump taken before the update: %s\nPrevious image is tagged %s.\n\nChanged services:\n%s\n\nLast 60 lines of snipeit logs:\n%s\n' "$FAILED_STEP" "$MAINT_DIR" "$DUMP" "$ROLLBACK_TAG" "$(changed_summary)" "$logs")" || true
+  write_attention "rollback failed after: $FAILED_STEP"
+  FINAL_SENT=1
+  send_mail "[inventory] Update FAILED and rollback FAILED: site is in maintenance mode" "$(printf 'The update failed at: %s\nThen the automatic rollback failed too. The site is in MAINTENANCE MODE and further updates are blocked until you delete %s/on and %s.\n\nDatabase dump taken before the update: %s\nPrevious image is tagged %s.\n\nChanged services:\n%s\n\nLast 60 lines of snipeit logs:\n%s\n' "$FAILED_STEP" "$MAINT_DIR" "$ATTENTION_FILE" "$DUMP" "$ROLLBACK_TAG" "$(changed_summary)" "$logs")" || true
   exit 1
 }
 
-update_snipeit || rollback
-maint off
-healthy || { FAILED_STEP="public health check"; rollback; }
+snipeit_flow() {
+  docker tag "${OLD_ID[snipeit]}" "$ROLLBACK_TAG"
+  maint_on
 
-printf 'DROP DATABASE IF EXISTS `%s_failed`;\n' "$(db_name)" | sql || true
-docker rmi "$ROLLBACK_TAG" >/dev/null 2>&1 || true
+  umask 077
+  install -d -m 0700 "$BACKUP_DIR" "$STATE_DIR"
+  DUMP="$BACKUP_DIR/snipeit-$(date -u +%Y%m%dT%H%M%SZ)-${OLD_VERSION}.sql.gz"
+  if ! { dump_db "$DUMP" && verify_dump "$DUMP"; }; then
+    rm -f "$DUMP"
+    maint_off
+    docker rmi "$ROLLBACK_TAG" >/dev/null 2>&1 || true
+    echo "inventory-autoupdate: backup failed, update skipped" >&2
+    FINAL_SENT=1
+    send_mail "[inventory] Update skipped: backup failed" "$(printf 'The database dump failed or did not verify, so nothing was changed.\n\nPending updates:\n%s\n' "$(changed_summary)")" || true
+    exit 1
+  fi
+  # Keep the newest $KEEP_DUMPS dumps.
+  { ls -1t "$BACKUP_DIR"/snipeit-*.sql.gz | tail -n +$((KEEP_DUMPS + 1)) | xargs -r rm -f; } || true
+
+  update_snipeit || rollback
+  maint_off
+  healthy || { FAILED_STEP="public health check"; rollback; }
+
+  printf 'DROP DATABASE IF EXISTS %s;\n' "$(qi "$(db_name)_failed")" | sql || true
+  docker rmi "$ROLLBACK_TAG" >/dev/null 2>&1 || true
+}
+
+# ---- Snipe-IT first, then Caddy
+NEW_VERSION=""
+if has_changed snipeit; then
+  snipeit_flow
+  NEW_VERSION="$(snipeit_version || echo unknown)"
+fi
+
+CADDY_FAIL=""
+if has_changed caddy; then
+  if ! docker compose up -d --no-deps caddy; then
+    CADDY_FAIL="docker compose up caddy"
+  elif ! healthy; then
+    CADDY_FAIL="public health check after the Caddy update"
+  fi
+fi
+
 docker image prune -f >/dev/null || true
-success_mail
+
+if has_changed snipeit; then
+  subject="[inventory] Updated: Snipe-IT $OLD_VERSION -> $NEW_VERSION"
+  [ -z "$CADDY_FAIL" ] || subject="$subject (Caddy update FAILED)"
+  body="$(printf 'Auto-update succeeded for Snipe-IT.\n\nChanged services:\n%s\nSnipe-IT version now: %s\n' "$(changed_summary)" "$NEW_VERSION")"
+elif [ -n "$CADDY_FAIL" ]; then
+  subject="[inventory] Update FAILED at Caddy: $CADDY_FAIL"
+  body="$(printf 'Changed services:\n%s\n' "$(changed_summary)")"
+else
+  subject="[inventory] Updated: $CHANGED"
+  body="$(printf 'Auto-update succeeded.\n\nChanged services:\n%s\n' "$(changed_summary)")"
+fi
+if [ -n "$CADDY_FAIL" ]; then
+  body="$(printf '%s\n\nCaddy update FAILED at: %s (no database rollback is done for Caddy).\nLast 60 lines of caddy logs:\n%s\n' "$body" "$CADDY_FAIL" "$(service_logs caddy)")"
+fi
+FINAL_SENT=1
+send_mail "$subject" "$body"
+[ -z "$CADDY_FAIL" ] || exit 1
