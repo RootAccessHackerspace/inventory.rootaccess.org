@@ -1,0 +1,11 @@
+# Rendered by deploy.yaml. Edit the template, not the server copy.
+[Unit]
+Description=Nightly Snipe-IT auto-update
+
+[Timer]
+OnCalendar=*-*-* 04:00:00 America/Los_Angeles
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

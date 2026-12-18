@@ -1,0 +1,10 @@
+# Rendered by deploy.yaml. Edit the template, not the server copy.
+[Unit]
+Description=Pull new Snipe-IT and Caddy images and update the stack
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/inventory-autoupdate
+TimeoutStartSec=30min

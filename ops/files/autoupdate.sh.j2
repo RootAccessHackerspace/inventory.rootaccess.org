@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Rendered by deploy.yaml to /usr/local/sbin/inventory-autoupdate. Edit the template, not the server copy.
+# Nightly: pull images; if any changed, recreate the stack, migrate, health-check, and email the result.
+# Nothing changed => no output, no email. Holds no secrets: SMTP settings are read from .env.snipeit.
+set -euo pipefail
+
+exec 9>/run/inventory-autoupdate.lock
+flock -n 9 || exit 0
+
+cd {{ project_root }}
+
+ENV_FILE={{ project_root }}/.env.snipeit
+DOMAIN={{ snipeit_domain }}
+NOTIFY_TO={{ autoupdate_notify_email }}
+
+# Value of KEY from .env.snipeit, minus one pair of surrounding single quotes.
+envval() {
+  local v
+  v="$(grep -m1 "^$1=" "$ENV_FILE" | cut -d= -f2-)" || true
+  v="${v#\'}"
+  v="${v%\'}"
+  printf '%s' "$v"
+}
+
+# send_mail SUBJECT BODY
+send_mail() {
+  local subject="$1" body="$2" host port user pass from_addr from_name msg esc_user esc_pass
+  host="$(envval MAIL_HOST)"
+  port="$(envval MAIL_PORT)"
+  user="$(envval MAIL_USERNAME)"
+  pass="$(envval MAIL_PASSWORD)"
+  from_addr="$(envval MAIL_FROM_ADDR)"
+  from_name="$(envval MAIL_FROM_NAME)"
+  msg="$(mktemp)"
+  {
+    printf 'From: "%s" <%s>\n' "$from_name" "$from_addr"
+    printf 'To: %s\n' "$NOTIFY_TO"
+    printf 'Subject: %s\n' "$subject"
+    printf 'Date: %s\n' "$(date -R)"
+    printf 'Message-ID: <%s.%s@%s>\n' "$(date +%s)" "$RANDOM" "$DOMAIN"
+    printf 'MIME-Version: 1.0\n'
+    printf 'Content-Type: text/plain; charset=UTF-8\n'
+    printf '\n'
+    printf '%s\n' "$body"
+  } | sed 's/$/\r/' > "$msg"
+  # Escape for curl's config-file quoting. The credentials never appear in argv.
+  esc_user="$(printf '%s' "$user" | sed 's/[\\"]/\\&/g')"
+  esc_pass="$(printf '%s' "$pass" | sed 's/[\\"]/\\&/g')"
+  # The domain in the URL path is the EHLO name (Gmail's relay rejects non-FQDN hostnames).
+  if ! curl --silent --show-error --ssl-reqd \
+      --url "smtp://${host}:${port}/{{ snipeit_domain }}" \
+      --mail-from "$from_addr" --mail-rcpt "$NOTIFY_TO" \
+      --upload-file "$msg" \
+      --config <(printf 'user = "%s:%s"\n' "$esc_user" "$esc_pass"); then
+    rm -f "$msg"
+    echo "inventory-autoupdate: could not send email" >&2
+    return 1
+  fi
+  rm -f "$msg"
+}
+
+if [ "${1:-}" = "--test-email" ]; then
+  send_mail "[inventory] auto-update test" "Mail from the nightly auto-update on $(hostname) works."
+  echo "test email sent to $NOTIFY_TO"
+  exit 0
+fi
+
+SERVICES="caddy snipeit"
+
+container_id() { docker compose ps -q "$1" 2>/dev/null | head -n1 || true; }
+
+snipeit_version() {
+  docker compose exec -T snipeit php -r 'echo (include "config/version.php")["app_version"];' 2>/dev/null || echo unknown
+}
+
+declare -A OLD_ID NEW_ID REF
+for svc in $SERVICES; do
+  cid="$(container_id "$svc")"
+  if [ -n "$cid" ]; then
+    OLD_ID[$svc]="$(docker inspect -f '{% raw %}{{.Image}}{% endraw %}' "$cid")"
+    REF[$svc]="$(docker inspect -f '{% raw %}{{.Config.Image}}{% endraw %}' "$cid")"
+  else
+    OLD_ID[$svc]="none"
+    REF[$svc]="$(docker compose config --images | grep -i "$svc" | head -n1 || true)"
+  fi
+done
+OLD_VERSION="$(snipeit_version || echo unknown)"
+
+if ! docker compose pull --quiet; then
+  echo "inventory-autoupdate: docker compose pull failed" >&2
+  exit 1
+fi
+
+CHANGED=""
+for svc in $SERVICES; do
+  NEW_ID[$svc]="$(docker image inspect -f '{% raw %}{{.Id}}{% endraw %}' "${REF[$svc]}" 2>/dev/null || echo unknown)"
+  if [ "${OLD_ID[$svc]}" != "${NEW_ID[$svc]}" ]; then
+    CHANGED="$CHANGED $svc"
+  fi
+done
+CHANGED="${CHANGED# }"
+[ -n "$CHANGED" ] || exit 0
+
+short() { local s="${1#sha256:}"; printf '%s' "${s:0:12}"; }
+
+changed_summary() {
+  local svc
+  for svc in $CHANGED; do
+    printf '%s: %s -> %s\n' "$svc" "$(short "${OLD_ID[$svc]}")" "$(short "${NEW_ID[$svc]}")"
+  done
+  case " $CHANGED " in
+    *" snipeit "*) printf 'Snipe-IT version before: %s\n' "$OLD_VERSION" ;;
+  esac
+}
+
+fail() {
+  local step="$1" logs
+  echo "inventory-autoupdate: FAILED at $step" >&2
+  logs="$(docker compose logs --no-color --tail 60 snipeit 2>&1 || true)"
+  send_mail "[inventory] Update FAILED at $step" "$(printf 'Auto-update failed at: %s\n\nChanged services:\n%s\n\nLast 60 lines of snipeit logs:\n%s\n' "$step" "$(changed_summary)" "$logs")" || true
+  exit 1
+}
+
+migrate() {
+  local i out
+  for i in $(seq 1 20); do
+    if docker compose exec -T snipeit php artisan migrate --force --no-interaction; then
+      break
+    fi
+    [ "$i" -lt 20 ] || return 1
+    sleep 6
+  done
+  out="$(docker compose exec -T snipeit php artisan migrate:status --no-ansi)" || return 1
+  if printf '%s' "$out" | grep -q Pending; then
+    return 1
+  fi
+}
+
+healthy() {
+  local deadline=$((SECONDS + 300)) code
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    code="$(curl -s -o /dev/null -w '%{http_code}' "https://${DOMAIN}/login" || true)"
+    [ "$code" = "200" ] && return 0
+    sleep 5
+  done
+  return 1
+}
+
+docker compose up -d || fail "docker compose up"
+migrate || fail "migrations"
+healthy || fail "health check"
+
+docker image prune -f >/dev/null || true
+
+NEW_VERSION="$(snipeit_version || echo unknown)"
+case " $CHANGED " in
+  *" snipeit "*) subject="[inventory] Updated: Snipe-IT $OLD_VERSION -> $NEW_VERSION" ;;
+  *) subject="[inventory] Updated: $CHANGED" ;;
+esac
+send_mail "$subject" "$(printf 'Auto-update succeeded.\n\nChanged services:\n%s\nSnipe-IT version now: %s\n' "$(changed_summary)" "$NEW_VERSION")"
