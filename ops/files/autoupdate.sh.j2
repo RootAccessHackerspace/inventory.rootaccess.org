@@ -127,7 +127,8 @@ import_into() { "${SNIPEIT_EXEC[@]}" sh -c "${DBENV}"'exec mysql $ARGS "$1"' sh 
 # The old tables end up in <db>_failed. Nothing is touched if the import fails.
 restore_swap() {
   local dump="$1" db t stmt="" cur new lock='SET SESSION lock_wait_timeout=60; '
-  db="$(db_name)"
+  db="$(db_name)" || return 1
+  [ -n "$db" ] || return 1
   printf '%sDROP DATABASE IF EXISTS %s; CREATE DATABASE %s;\n' "$lock" "$(qi "${db}_restore")" "$(qi "${db}_restore")" | sql || return 1
   gunzip -c "$dump" | import_into "${db}_restore" || return 1
   new="$(printf "SELECT table_name FROM information_schema.tables WHERE table_schema='%s_restore' AND table_type='BASE TABLE' ORDER BY 1;\n" "$db" | sql)" || return 1
@@ -199,14 +200,15 @@ snipeit_version() {
   docker compose exec -T snipeit php -r 'echo (include "config/version.php")["app_version"];' 2>/dev/null || echo unknown
 }
 
+# changed_summary [SERVICE...]: defaults to every changed service.
 changed_summary() {
-  local svc
-  for svc in $CHANGED; do
+  local svc list="${*:-$CHANGED}"
+  for svc in $list; do
     printf '%s: %s -> %s\n' "$svc" "$(short "${OLD_ID[$svc]}")" "$(short "${NEW_ID[$svc]}")"
   done
-  if has_changed snipeit; then
-    printf 'Snipe-IT version before: %s\n' "$OLD_VERSION"
-  fi
+  case " $list " in
+    *" snipeit "*) printf 'Snipe-IT version before: %s\n' "$OLD_VERSION" ;;
+  esac
 }
 
 write_attention() {
@@ -223,7 +225,7 @@ on_exit() {
     FINAL_SENT=1
     write_attention "unexpected exit at line ${ABORT_LINE:-unknown}"
     send_mail "[inventory] Update ABORTED at line ${ABORT_LINE:-unknown}: site left in maintenance mode" \
-      "$(printf 'The auto-update script exited unexpectedly (status %s) at line %s while the site was in maintenance mode.\nThe site is still in maintenance mode and further updates are blocked until you remove %s.\nDatabase dump taken before the update: %s\n\nChanged services:\n%s\n\nLast 60 lines of snipeit logs:\n%s\n' \
+      "$(printf 'The auto-update script exited unexpectedly (status %s) at line %s while the site was in maintenance mode.\nThe site is still in maintenance mode and further updates are blocked until you run "inventory-autoupdate --maintenance off" and delete %s.\nDatabase dump taken before the update: %s\n\nChanged services:\n%s\n\nLast 60 lines of snipeit logs:\n%s\n' \
         "$rc" "${ABORT_LINE:-unknown}" "$ATTENTION_FILE" "${DUMP:-none}" "$(changed_summary)" "$(service_logs snipeit)")"
   fi
   exit "$rc"
@@ -234,7 +236,8 @@ trap 'exit 143' TERM INT HUP
 
 # ---- gather current state
 for svc in $SERVICES; do
-  REF[$svc]="$(docker compose config --images "$svc" | head -n1)" || REF[$svc]=""
+  # Not `config --images "$svc"`: that also lists the service's dependencies (caddy depends_on snipeit).
+  REF[$svc]="$(docker compose config --format json | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"][sys.argv[1]]["image"])' "$svc")" || REF[$svc]=""
   if [ -z "${REF[$svc]}" ]; then
     echo "inventory-autoupdate: cannot determine the image for $svc" >&2
     exit 1
@@ -324,7 +327,7 @@ update_snipeit() {
 
 # Restore the dump and the old image. Maintenance stays on throughout.
 rollback() {
-  local logs desc discarded=""
+  local logs desc discarded="" caddy_note=""
   logs="$(service_logs snipeit)"
   maint_on
   # Record the bad release first, whatever happens next, so later nights don't retry it.
@@ -346,8 +349,11 @@ rollback() {
     if [ "$FAILED_STEP" = "public health check" ]; then
       discarded="NOTE: the site was open on the new version for a few minutes before this failed; any edits made in that time were discarded by the restore."
     fi
+    if has_changed caddy; then
+      caddy_note="The Caddy update was not applied and will be retried next night."
+    fi
     FINAL_SENT=1
-    send_mail "[inventory] Update to $desc FAILED, rolled back to $OLD_VERSION" "$(printf 'The update failed at: %s\n\nThe database was restored from %s and the previous image was restarted. This release will be skipped until a different image appears.\nThe failed schema is kept as a *_failed database until the next successful update.\n%s\n\nChanged services:\n%s\n\nLast 60 lines of snipeit logs (before rollback):\n%s\n' "$FAILED_STEP" "$DUMP" "$discarded" "$(changed_summary)" "$logs")" || true
+    send_mail "[inventory] Update to $desc FAILED, rolled back to $OLD_VERSION" "$(printf 'The update failed at: %s\n\nThe database was restored from %s and the previous image was restarted. This release will be skipped until a different image appears.\nThe failed schema is kept as a *_failed database until the next successful update.\n%s\n%s\n\nFailed service:\n%s\n\nLast 60 lines of snipeit logs (before rollback):\n%s\n' "$FAILED_STEP" "$DUMP" "$discarded" "$caddy_note" "$(changed_summary snipeit)" "$logs")" || true
     exit 1
   fi
   echo "inventory-autoupdate: ROLLBACK FAILED; maintenance mode left on" >&2
