@@ -1,4 +1,19 @@
 {{ snipeit_domain }} {
   encode zstd gzip
-  reverse_proxy snipeit:80
+
+  # Maintenance mode: the auto-update (or you) creates /srv/inventory/maintenance/on on the host.
+  # Caddy checks for the file on every request, so no restart is needed either way.
+  @maintenance file {
+    root /srv/maintenance
+    try_files on
+  }
+  handle @maintenance {
+    header Retry-After 300
+    header Content-Type "text/html; charset=utf-8"
+    respond "<!doctype html><html><head><meta charset=utf-8><title>Updating</title></head><body style=\"font-family:sans-serif;text-align:center;margin-top:20vh\"><h1>Root Access Inventory is updating.</h1><p>Back in a few minutes.</p></body></html>" 503
+  }
+
+  handle {
+    reverse_proxy snipeit:80
+  }
 }

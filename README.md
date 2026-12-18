@@ -80,6 +80,16 @@ Major versions (v9) are manual: change `snipeit_image` in the vault (e.g. `snipe
 - **Run now:** `sudo systemctl start inventory-autoupdate`.
 - **Test the email:** `sudo inventory-autoupdate --test-email`.
 
+#### Maintenance mode, backups and rollback
+
+When Snipe-IT itself changed, the update runs like this: maintenance page on, database dump, recreate, migrate, health check, maintenance off. A Caddy-only update skips the maintenance page and the dump.
+
+- **Maintenance flag:** the site shows a 503 "updating" page while `/srv/inventory/maintenance/on` exists. Caddy checks per request, so no restart is needed. By hand: `sudo inventory-autoupdate --maintenance on` / `off` (or `touch` / `rm` that file).
+- **Dumps:** `/var/backups/inventory/snipeit-<UTC time>-<old version>.sql.gz` on the droplet (root only), taken after maintenance is on. The newest 14 are kept. If the dump fails, nothing is changed and you get "Update skipped: backup failed".
+- **"Update to X FAILED, rolled back to Y":** the new release failed (the email names the step and has the log tail), and the droplet restored the dump and restarted the previous image. The site is back on the old version. Nothing to do urgently; read the logs and wait for a fixed release. The failed schema is kept as `<db>_failed` until the next successful update.
+- **"Update FAILED and rollback FAILED":** the site stays in maintenance mode. Restore by hand from the dump named in the email (import into the database, restart snipeit), then `sudo inventory-autoupdate --maintenance off`.
+- **Skipped releases:** a release that failed is recorded (image ID) in `/var/lib/inventory-autoupdate/skip-snipeit` and skipped silently on later nights until a different image appears. Delete its line to retry. A manual `invoke deploy` deploys whatever `v8-latest` points to, skipped or not.
+
 ### Moving to a new droplet
 
 The droplet stores nothing, so to resize, change Ubuntu versions, or recover a broken box:

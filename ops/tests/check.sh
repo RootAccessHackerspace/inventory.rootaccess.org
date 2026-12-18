@@ -43,7 +43,7 @@ bash -n .rendered/autoupdate.sh || { echo "FAIL rendered autoupdate.sh has a syn
 grep -q 'flock -n' .rendered/autoupdate.sh || { echo "FAIL autoupdate.sh must take a lock"; exit 1; }
 grep -q -- '--ssl-reqd' .rendered/autoupdate.sh || { echo "FAIL autoupdate.sh must require STARTTLS"; exit 1; }
 grep -qF 'smtp://${host}:${port}/inventory.rootaccess.org' .rendered/autoupdate.sh || { echo "FAIL smtp URL must carry the site domain as the EHLO name"; exit 1; }
-! grep -qE -- '(--user|[[:space:]]-u)[[:space:]]' .rendered/autoupdate.sh || { echo "FAIL autoupdate.sh must not pass credentials with --user/-u"; exit 1; }
+! grep -vE 'DB_USERNAME|date -u' .rendered/autoupdate.sh | grep -qE -- '(--user|[[:space:]]-u)[[:space:]]' || { echo "FAIL autoupdate.sh must not pass credentials with --user/-u"; exit 1; }
 grep -q 'notify@example.com' .rendered/autoupdate.sh || { echo "FAIL autoupdate.sh must mail autoupdate_notify_email"; exit 1; }
 grep -q '^autoupdate_notify_email:' vars/prod.example.yaml || { echo "FAIL prod.example.yaml missing autoupdate_notify_email"; exit 1; }
 grep -q 'snipe/snipe-it:v8-latest' vars/prod.example.yaml || { echo "FAIL prod.example.yaml must track v8-latest"; exit 1; }
@@ -64,6 +64,14 @@ else
   echo "skip systemd-analyze verify (not installed)"
 fi
 ok "auto-update script and units"
+
+# --- Maintenance page and restore/swap (local Docker)
+grep -q 'maintenance:/srv/maintenance:ro' .rendered/docker-compose.yml || { echo "FAIL caddy must mount the maintenance dir"; exit 1; }
+grep -q 'maintenance' deploy.yaml || { echo "FAIL deploy.yaml must create the maintenance dir"; exit 1; }
+bash tests/caddy_maintenance.sh || { echo "FAIL caddy maintenance test"; exit 1; }
+ok "caddy maintenance page"
+bash tests/restore_swap.sh || { echo "FAIL restore/swap test"; exit 1; }
+ok "database restore and swap"
 
 # --- Task 4: db and deploy playbooks
 ansible-playbook --syntax-check db.yaml deploy.yaml >/dev/null

@@ -66,6 +66,14 @@
         group: deploy
         mode: '0755'
 
+    - name: Ensure the maintenance flag directory exists (the flag file itself is created only during updates)
+      ansible.builtin.file:
+        path: "{{ project_root }}/maintenance"
+        state: directory
+        owner: deploy
+        group: deploy
+        mode: '0755'
+
     - name: Write the DB CA certificate
       ansible.builtin.copy:
         content: "{{ db_ca }}"
